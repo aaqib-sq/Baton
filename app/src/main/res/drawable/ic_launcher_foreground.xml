@@ -5,16 +5,20 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Relay baton: diagonal bar with rounded ends -->
+    <!-- Alt 2 Handover: solid node, baton, hollow node, spark -->
     <path
-        android:pathData="M36,72 L72,36"
-        android:strokeColor="#F5A623"
-        android:strokeWidth="13"
-        android:strokeLineCap="round" />
-    <path
-        android:pathData="M21,78 a9,9 0 1,0 18,0 a9,9 0 1,0 -18,0"
+        android:pathData="M21.94,35.86 a9.70,9.70 0 1,0 19.41,0 a9.70,9.70 0 1,0 -19.41,0"
         android:fillColor="#F5A623" />
     <path
-        android:pathData="M69,30 a9,9 0 1,0 18,0 a9,9 0 1,0 -18,0"
+        android:pathData="M43.88,48.09 L64.13,59.91"
+        android:strokeColor="#F5A623"
+        android:strokeWidth="8.86"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M68.98,72.14 a7.38,7.38 0 1,0 14.77,0 a7.38,7.38 0 1,0 -14.77,0"
+        android:strokeColor="#F5A623"
+        android:strokeWidth="4.64" />
+    <path
+        android:pathData="M77.63,24.05 L79.74,27.85 L83.53,29.95 L79.74,32.06 L77.63,35.86 L75.53,32.06 L71.72,29.95 L75.53,27.85 Z"
         android:fillColor="#F5A623" />
 </vector>
