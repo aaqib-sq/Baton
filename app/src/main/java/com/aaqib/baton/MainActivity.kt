@@ -20,18 +20,14 @@ import androidx.appcompat.app.AppCompatActivity
 class MainActivity : AppCompatActivity() {
 
     private lateinit var statusBanner: TextView
-    private lateinit var reportText: TextView
+    private lateinit var logText: TextView
     private lateinit var btnTogglePill: Button
 
-    private val storeListener: () -> Unit = {
-        runOnUiThread { refreshUi() }
-    }
-
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+    private val storeListener: () -> Unit = { runOnUiThread { refreshUi() } }
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
         val pkgInfo = packageManager.getPackageInfo(packageName, 0)
         val verName = pkgInfo.versionName ?: "0.1"
 
@@ -42,7 +38,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val title = TextView(this).apply {
-            text = "Baton — Phase 1 Probe"
+            text = "Baton — Split-Screen Relay"
             textSize = 20f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#F5A623"))
@@ -61,34 +57,40 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(12), dp(10), dp(12), dp(10))
         }
 
-        val btnRow1 = LinearLayout(this).apply {
+        val row1 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(10), 0, dp(6))
         }
-
-        val btnSettings = makeButton("Accessibility Settings", "#F5A623", "#0E1117") {
+        val btnSettings = makeButton("Accessibility", "#F5A623", "#0E1117") {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
         btnTogglePill = makeButton("Hide Pill", "#1F2937", "#F3F4F6") {
-            ProbeStore.toggleOverlay()
+            RelayStore.toggleOverlay()
         }
-        btnRow1.addView(btnSettings, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
-        btnRow1.addView(btnTogglePill, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.7f))
+        row1.addView(btnSettings, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+        row1.addView(btnTogglePill, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f))
 
-        val btnRow2 = LinearLayout(this).apply {
+        val row2 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, 0, 0, dp(12))
         }
-        val btnCopy = makeButton("Copy Full Report", "#1F2937", "#F5A623") {
+        val btnCopyRule = makeButton("Copy AI Rule", "#1F2937", "#34D399") {
+            val rule = "When replying to pass instructions or code to the other AI, wrap ONLY the handoff content inside [[TO_PEER]] and [[/TO_PEER]]. Write [[DONE]] when the task is complete, or [[ASK_USER]] if you need the human user."
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("Baton Probe Report", ProbeStore.buildFormattedReport()))
-            Toast.makeText(this, "Report copied!", Toast.LENGTH_SHORT).show()
+            cm.setPrimaryClip(ClipData.newPlainText("Baton Peer Rule", rule))
+            Toast.makeText(this, "3-line AI rule copied!", Toast.LENGTH_SHORT).show()
+        }
+        val btnCopyLog = makeButton("Copy Log", "#1F2937", "#F5A623") {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("Baton Relay Log", RelayStore.buildLogReport()))
+            Toast.makeText(this, "Log copied!", Toast.LENGTH_SHORT).show()
         }
         val btnClear = makeButton("Clear", "#1F2937", "#EF4444") {
-            ProbeStore.clear()
+            RelayStore.clearLogs()
         }
-        btnRow2.addView(btnCopy, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
-        btnRow2.addView(btnClear, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.5f))
+        row2.addView(btnCopyRule, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(5) })
+        row2.addView(btnCopyLog, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f).apply { marginEnd = dp(5) })
+        row2.addView(btnClear, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.6f))
 
         val scroll = ScrollView(this).apply {
             background = GradientDrawable().apply {
@@ -98,19 +100,19 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(12), dp(12), dp(12), dp(12))
         }
 
-        reportText = TextView(this).apply {
+        logText = TextView(this).apply {
             textSize = 12f
             typeface = Typeface.MONOSPACE
             setTextColor(Color.parseColor("#E5E7EB"))
             setTextIsSelectable(true)
         }
-        scroll.addView(reportText)
+        scroll.addView(logText)
 
         root.addView(title)
         root.addView(sub)
         root.addView(statusBanner)
-        root.addView(btnRow1)
-        root.addView(btnRow2)
+        root.addView(row1)
+        root.addView(row2)
         root.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
         setContentView(root)
@@ -133,28 +135,28 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        ProbeStore.addListener(storeListener)
+        RelayStore.addListener(storeListener)
         refreshUi()
     }
 
     override fun onPause() {
-        ProbeStore.removeListener(storeListener)
+        RelayStore.removeListener(storeListener)
         super.onPause()
     }
 
     private fun refreshUi() {
-        val active = ProbeStore.isServiceConnected
+        val active = RelayStore.isServiceConnected
         statusBanner.text = if (active) {
-            "● Service ACTIVE — Floating probe ready"
+            "● Relay ACTIVE — Turn ${RelayStore.currentTurn}/${RelayStore.maxTurns} • ${RelayStore.lastStatus}"
         } else {
-            "○ Service OFF — Enable Baton in Accessibility Settings"
+            "○ Relay OFF — Enable Baton in Accessibility"
         }
         statusBanner.setTextColor(Color.parseColor(if (active) "#34D399" else "#F87171"))
         statusBanner.background = GradientDrawable().apply {
             setColor(Color.parseColor(if (active) "#0D281E" else "#2A1215"))
             cornerRadius = dp(10).toFloat()
         }
-        btnTogglePill.text = if (ProbeStore.overlayVisible) "Hide Pill" else "Show Pill"
-        reportText.text = ProbeStore.buildFormattedReport()
+        btnTogglePill.text = if (RelayStore.overlayVisible) "Hide Pill" else "Show Pill"
+        logText.text = RelayStore.buildLogReport()
     }
 }
