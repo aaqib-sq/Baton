@@ -6,8 +6,8 @@ plugins {
 val keystorePath = System.getenv("KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
 val keystorePassword = System.getenv("KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
 val keyAliasValue = System.getenv("KEY_ALIAS")?.takeIf { it.isNotBlank() }
-val keyPassword = System.getenv("KEY_PASSWORD")?.takeIf { it.isNotBlank() }
-val signingReady = listOf(keystorePath, keystorePassword, keyAliasValue, keyPassword).all { it != null }
+val keyPasswordValue = System.getenv("KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+val signingReady = listOf(keystorePath, keystorePassword, keyAliasValue, keyPasswordValue).all { it != null }
 
 // On CI the persistent signing secrets are mandatory: fail loudly instead of
 // silently falling back to an ephemeral runner debug key.
@@ -38,7 +38,7 @@ android {
                 storeFile = file(keystorePath!!)
                 storePassword = keystorePassword
                 keyAlias = keyAliasValue
-                keyPassword = keyPassword
+                keyPassword = keyPasswordValue
                 storeType = "PKCS12"
             }
         }
