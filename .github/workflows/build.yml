@@ -67,7 +67,7 @@ jobs:
           APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)
           echo "Using apksigner: $APKSIGNER"
           "$APKSIGNER" verify --print-certs "$APK" | tee certs.txt
-          FINGERPRINT=$(grep -i "SHA-256" certs.txt | head -n 1 | sed 's/^[^:]*: *//')
+          FINGERPRINT=$(grep -i "SHA-256" certs.txt | head -n 1 | sed 's/.*: *//')
           echo "APK size (bytes): $SIZE_BYTES"
           echo "APK SHA-256 signing fingerprint: $FINGERPRINT"
           {
