@@ -1,0 +1,87 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Validate signing secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          missing=0
+          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing required GitHub Actions secret: $name"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "Persistent signing secrets are required; refusing to fall back to an ephemeral runner key."
+            exit 1
+          fi
+
+      - name: Decode persistent keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/baton.keystore"
+          chmod 600 "$RUNNER_TEMP/baton.keystore"
+          test -s "$RUNNER_TEMP/baton.keystore"
+
+      - name: Build debug APK
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/baton.keystore
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          chmod +x ./gradlew
+          ./gradlew assembleDebug --stacktrace
+
+      - name: Report APK size and signing fingerprint
+        run: |
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$APK"
+          SIZE_BYTES=$(stat -c%s "$APK")
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)
+          echo "Using apksigner: $APKSIGNER"
+          "$APKSIGNER" verify --print-certs "$APK" | tee certs.txt
+          FINGERPRINT=$(grep -i "SHA-256" certs.txt | head -n 1 | sed 's/^[^:]*: *//')
+          echo "APK size (bytes): $SIZE_BYTES"
+          echo "APK SHA-256 signing fingerprint: $FINGERPRINT"
+          {
+            echo "## Baton Phase 0 build"
+            echo ""
+            echo "- APK: \`Baton-v0.1.${{ github.run_number }}.apk\`"
+            echo "- APK size (bytes): $SIZE_BYTES"
+            echo "- SHA-256 signing fingerprint: \`$FINGERPRINT\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          cp "$APK" "Baton-v0.1.${{ github.run_number }}.apk"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Baton-v0.1.${{ github.run_number }}.apk
+          path: Baton-v0.1.${{ github.run_number }}.apk
+          if-no-files-found: error
