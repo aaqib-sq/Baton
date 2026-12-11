@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Baton</string>
+    <string name="accessibility_service_description">Baton Phase 1 Diagnostic Probe — inspects visible UI nodes and input field compatibility for accessibility testing.</string>
 </resources>
