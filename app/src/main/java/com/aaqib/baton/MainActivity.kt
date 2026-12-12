@@ -479,7 +479,7 @@ class MainActivity : AppCompatActivity() {
         tabBar.addView(tabRelay, LinearLayout.LayoutParams(0, dp(48), 1f))
         tabBar.addView(tabActivity, LinearLayout.LayoutParams(0, dp(48), 1f))
 
-        val tabParams = FrameLayout.LayoutParams(dp(260), dp(56), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+        val tabParams = FrameLayout.LayoutParams(dp(300), dp(58), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
             bottomMargin = dp(16)
         }
 
@@ -551,11 +551,12 @@ class MainActivity : AppCompatActivity() {
         val txt = TextView(this).apply {
             text = label
             textSize = 11f
+            gravity = Gravity.CENTER
             setTypeface(null, Typeface.BOLD)
-            setPadding(0, dp(2), 0, 0)
+            setPadding(0, dp(3), 0, 0)
         }
-        box.addView(icon, LinearLayout.LayoutParams(dp(20), dp(20)))
-        box.addView(txt)
+        box.addView(icon, LinearLayout.LayoutParams(dp(22), dp(22)))
+        box.addView(txt, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         return Triple(box, icon, txt)
     }
 
