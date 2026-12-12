@@ -1,91 +1,6 @@
 package com.aaqib.baton
 
-data class ParsedReply(
-    val payload: String,
-    val usedEnvelope: Boolean,
-    val echoedTurnId: Int?,
-    val isDone: Boolean,
-    val isAskUser: Boolean,
-    val holdReason: String?,
-    val errorBannerReason: String?
-)
-
 object EnvelopeParser {
-    private const val OPEN_PEER = "[[TO_PEER]]"
-    private const val CLOSE_PEER = "[[/TO_PEER]]"
-    private const val OPEN_ASK = "[[ASK_USER]]"
-    private const val CLOSE_ASK = "[[/ASK_USER]]"
-    private val RE_LINE = Regex("^RE:\\s*(\\d+)", RegexOption.IGNORE_CASE)
-
-    private val HOLD_PATTERNS = listOf(
-        "rm -rf" to "destructive shell (rm -rf)",
-        "force-push" to "git force-push",
-        "git push --force" to "git force-push",
-        "keystore" to "keystore mention",
-        "password" to "password mention"
-    )
-
-    private val ERROR_BANNER_PATTERNS = listOf(
-        "something went wrong" to "app error banner",
-        "too many requests" to "rate limit",
-        "rate limit" to "rate limit",
-        "try again later" to "temporary failure",
-        "unable to reach" to "network error",
-        "connection lost" to "network error"
-    )
-
-    fun parse(rawText: String): ParsedReply {
-        val trimmed = rawText.trim()
-        val lines = trimmed.lines().map { it.trim() }.filter { it.isNotEmpty() }
-        val lastLine = lines.lastOrNull() ?: ""
-
-        // [[DONE]] only counts when alone on the last non-empty line
-        if (lastLine == "[[DONE]]") {
-            return ParsedReply("", true, null, isDone = true, isAskUser = false, holdReason = null, errorBannerReason = null)
-        }
-
-        // [[ASK_USER]] ... [[/ASK_USER]]
-        val askOpen = trimmed.indexOf(OPEN_ASK)
-        val askClose = trimmed.lastIndexOf(CLOSE_ASK)
-        if (askOpen >= 0 && askClose > askOpen) {
-            val askBody = trimmed.substring(askOpen + OPEN_ASK.length, askClose).trim()
-            return ParsedReply(askBody, true, null, isDone = false, isAskUser = true, holdReason = null, errorBannerReason = null)
-        }
-
-        // [[TO_PEER]] ... [[/TO_PEER]] (first open, last close so nested code fences stay intact)
-        val peerOpen = trimmed.indexOf(OPEN_PEER)
-        val peerClose = trimmed.lastIndexOf(CLOSE_PEER)
-        val usedEnv: Boolean
-        val payload: String
-        var echoedId: Int? = null
-
-        if (peerOpen >= 0 && peerClose > peerOpen) {
-            usedEnv = true
-            payload = trimmed.substring(peerOpen + OPEN_PEER.length, peerClose).trim()
-            val firstLine = payload.lines().firstOrNull()?.trim() ?: ""
-            echoedId = RE_LINE.find(firstLine)?.groupValues?.get(1)?.toIntOrNull()
-        } else {
-            usedEnv = false
-            payload = trimmed
-        }
-
-        val lower = payload.lowercase()
-        val hold = HOLD_PATTERNS.firstOrNull { lower.contains(it.first) }?.second
-        val errBanner = if (!usedEnv && payload.length < 300) {
-            ERROR_BANNER_PATTERNS.firstOrNull { lower.contains(it.first) }?.second
-        } else null
-
-        return ParsedReply(
-            payload = payload,
-            usedEnvelope = usedEnv,
-            echoedTurnId = echoedId,
-            isDone = false,
-            isAskUser = false,
-            holdReason = hold,
-            errorBannerReason = errBanner
-        )
-    }
-
     fun wrapOutgoing(turnId: Int, fromRole: String, toRole: String, maxTurns: Int, payload: String): String {
         return buildString {
             appendLine("[BATON #$turnId | $fromRole -> $toRole | TURN $turnId/$maxTurns]")
@@ -103,7 +18,7 @@ object EnvelopeParser {
         val roleBlock = if (isArchitect) {
             "ROLE: ARCHITECT. Break the goal into small steps, one per turn. Each SPEC states goal, constraints, and testable acceptance criteria. Review the Builder's output against them: REVIEW with PASS, or numbered defects. Send DONE only when every criterion is VERIFIED."
         } else {
-            "ROLE: BUILDER. Implement exactly the SPEC with the smallest possible change. Return PATCH or RESULT. If the spec conflicts with reality, send QUESTION. Report failures as ERROR, verbatim. Never expand scope."
+            "ROLE: BUILDER. Implement exactly the SPEC with the smallest possible change. Return PATCH or RESULT. If the spec conflicts with reality, send QUESTION. Report failures as ERROR, verbatim. Never expand scope. Never run external actions (git push, commits, releases) without [[ASK_USER]]. Never put markdown tables inside envelopes."
         }
         return """
 PEER CONTRACT v1

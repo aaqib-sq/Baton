@@ -31,6 +31,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppProfiles.load(applicationContext)
+        RelayStore.loadState(applicationContext)
 
         val pkgInfo = packageManager.getPackageInfo(packageName, 0)
         val verName = pkgInfo.versionName ?: "0.1"
@@ -42,14 +43,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         val title = TextView(this).apply {
-            text = "Baton — Auto Relay (Step 3)"
+            text = "Baton — Phase 3 (Step B)"
             textSize = 20f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#F5A623"))
         }
 
         val sub = TextView(this).apply {
-            text = "v$verName • Guarded AUTO Loop + Turn ID + 5-Turn Cap"
+            text = "v$verName • State Machine + Persistence + Validator"
             textSize = 12f
             setTextColor(Color.parseColor("#9CA3AF"))
             setPadding(0, dp(2), 0, dp(10))
@@ -102,10 +103,10 @@ class MainActivity : AppCompatActivity() {
             RelayStore.toggleOverlay()
         }
         val btnCopyLog = makeButton("Copy Log", "#1F2937", "#F5A623") {
-            copyToClipboard("Baton Step 3 Log", RelayStore.buildLogReport(), "Log copied!")
+            copyToClipboard("Baton Step B Log", RelayStore.buildLogReport(), "Log copied!")
         }
         val btnClear = makeButton("Reset", "#1F2937", "#EF4444") {
-            RelayStore.clearLogs()
+            RelayStore.clearLogs(applicationContext)
         }
         actionRow.addView(btnSettings, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
         actionRow.addView(btnTogglePill, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f).apply { marginEnd = dp(4) })
@@ -173,8 +174,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshUi() {
         val active = RelayStore.isServiceConnected
+        val reasonPart = if (RelayStore.pauseReason != null) "(${RelayStore.pauseReason})" else ""
         statusBanner.text = if (active) {
-            "● ACTIVE — ${RelayStore.lastStatus}"
+            "● ACTIVE [${RelayStore.state.name}$reasonPart] — ${RelayStore.lastStatus}"
         } else {
             "○ OFF — Enable Baton in Accessibility"
         }

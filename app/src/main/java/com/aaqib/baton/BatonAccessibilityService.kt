@@ -43,12 +43,13 @@ class BatonAccessibilityService : AccessibilityService() {
         )
         private const val AUTO_COOLDOWN_MS = 8000L
         private const val GEN_POLL_INTERVAL_MS = 1200L
-        private const val GEN_MAX_POLLS = 60
+        private const val GEN_MAX_POLLS = 150 // ~3 min max wait per Claude spec
     }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         AppProfiles.load(applicationContext)
+        RelayStore.loadState(applicationContext)
         RelayStore.isServiceConnected = true
         RelayStore.onOverlayVisibilityChanged = { visible ->
             mainHandler.post { overlayView?.visibility = if (visible) View.VISIBLE else View.GONE }
@@ -72,7 +73,7 @@ class BatonAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {}
 
     override fun onUnbind(intent: Intent?): Boolean {
-        stopAutoMode("Service unbound")
+        stopAutoMode("Service unbound", BatonState.PAUSED)
         cleanupOverlay()
         RelayStore.isServiceConnected = false
         RelayStore.onOverlayVisibilityChanged = null
@@ -82,7 +83,7 @@ class BatonAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
-        stopAutoMode("Service destroyed")
+        stopAutoMode("Service destroyed", BatonState.PAUSED)
         cleanupOverlay()
         RelayStore.isServiceConnected = false
         RelayStore.onOverlayVisibilityChanged = null
@@ -122,16 +123,16 @@ class BatonAccessibilityService : AccessibilityService() {
         }
 
         val btnAB = makePillButton("A➔B", "#F5A623", "#0E1117") {
-            if (RelayStore.autoRunning) stopAutoMode("Manual tap")
+            if (RelayStore.autoRunning) stopAutoMode("Manual tap", BatonState.PAUSED)
             runRelayHop(AppProfiles.getAppA(), AppProfiles.getAppB(), "ARCHITECT", "BUILDER", isAuto = false)
         }
         val btnBA = makePillButton("B➔A", "#2563EB", "#FFFFFF") {
-            if (RelayStore.autoRunning) stopAutoMode("Manual tap")
+            if (RelayStore.autoRunning) stopAutoMode("Manual tap", BatonState.PAUSED)
             runRelayHop(AppProfiles.getAppB(), AppProfiles.getAppA(), "BUILDER", "ARCHITECT", isAuto = false)
         }
         val autoBtn = makePillButton("AUTO", "#10B981", "#0E1117") {
             if (RelayStore.autoRunning) {
-                stopAutoMode("Stopped by user")
+                stopAutoMode("Stopped by user", BatonState.PAUSED)
             } else {
                 startAutoLoop()
             }
@@ -146,7 +147,7 @@ class BatonAccessibilityService : AccessibilityService() {
         btnRow.addView(btnApp)
 
         val status = TextView(this).apply {
-            text = "Baton Step 3B Ready"
+            text = "Baton Step 3B"
             setTextColor(Color.parseColor("#9CA3AF"))
             textSize = 10f
             setPadding(dp(4), dp(4), dp(4), 0)
@@ -252,7 +253,15 @@ class BatonAccessibilityService : AccessibilityService() {
         }
         if (RelayStore.turnCounter >= RelayStore.maxTurns) {
             RelayStore.log("AUTO: Turn cap (${RelayStore.maxTurns}/${RelayStore.maxTurns}) reached — tap Reset")
+            RelayStore.transition(applicationContext, BatonState.STOPPED, "TURN_CAP")
             updateStatus("Max ${RelayStore.maxTurns} turns (Reset)")
+            return
+        }
+        RelayStore.ensureSessionStarted(applicationContext)
+        if (RelayStore.isSessionTimedOut()) {
+            RelayStore.log("AUTO: 15-min wall-clock cap reached — tap Reset")
+            RelayStore.transition(applicationContext, BatonState.STOPPED, "WALL_CLOCK_CAP")
+            updateStatus("15m limit reached (Reset)")
             return
         }
         autoSessionToken++
@@ -272,12 +281,13 @@ class BatonAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun stopAutoMode(reason: String) {
+    private fun stopAutoMode(reason: String, targetState: BatonState = BatonState.STOPPED) {
         autoSessionToken++
         if (RelayStore.autoRunning) {
-            RelayStore.log("AUTO STOP: $reason")
+            RelayStore.log("${targetState.name}: $reason")
         }
         RelayStore.setAuto(false)
+        RelayStore.transition(applicationContext, targetState, reason)
         busy = false
         updateStatus(reason)
     }
@@ -338,10 +348,15 @@ class BatonAccessibilityService : AccessibilityService() {
             return
         }
         if (isAuto && (!RelayStore.autoRunning || RelayStore.turnCounter >= RelayStore.maxTurns)) {
-            stopAutoMode("Turn cap ${RelayStore.turnCounter}/${RelayStore.maxTurns}")
+            stopAutoMode("TURN_CAP_${RelayStore.turnCounter}/${RelayStore.maxTurns}", BatonState.STOPPED)
+            return
+        }
+        if (isAuto && RelayStore.isSessionTimedOut()) {
+            stopAutoMode("WALL_CLOCK_CAP", BatonState.STOPPED)
             return
         }
 
+        RelayStore.ensureSessionStarted(applicationContext)
         busy = true
         updateStatus("Capturing ${src.displayName}...")
         RelayStore.log("--- HOP: ${src.displayName} ($fromRole) -> ${dst.displayName} ($toRole) ---")
@@ -351,7 +366,8 @@ class BatonAccessibilityService : AccessibilityService() {
             120L
         } else {
             if (!launchProfile(src)) {
-                if (isAuto) stopAutoMode("Cannot open ${src.displayName}") else finishBusy("Cannot open ${src.displayName}")
+                if (isAuto) stopAutoMode("CANNOT_OPEN_${src.displayName}", BatonState.PAUSED)
+                else finishBusy("Cannot open ${src.displayName}")
                 return
             }
             750L
@@ -364,35 +380,79 @@ class BatonAccessibilityService : AccessibilityService() {
             }
             captureFromActiveApp(src) { rawText, method ->
                 if (rawText.isNullOrBlank()) {
-                    if (isAuto) stopAutoMode("Capture failed in ${src.displayName}") else finishBusy("Capture failed in ${src.displayName}")
+                    if (isAuto) stopAutoMode("CAPTURE_FAILED", BatonState.PAUSED)
+                    else finishBusy("Capture failed in ${src.displayName}")
                     return@captureFromActiveApp
                 }
                 RelayStore.log("CAPTURED ${rawText.length} chars via $method")
-                val parsed = EnvelopeParser.parse(rawText)
+                RelayStore.transition(applicationContext, BatonState.CAPTURED)
 
-                if (parsed.isDone) {
-                    RelayStore.log("STOP: ${src.displayName} signaled [[DONE]]")
-                    if (isAuto) stopAutoMode("${src.displayName} sent [[DONE]]") else finishBusy("${src.displayName} sent [[DONE]]")
-                    return@captureFromActiveApp
-                }
-                if (parsed.isAskUser) {
-                    RelayStore.log("ASK_USER from ${src.displayName}: ${parsed.payload.take(120)}")
-                    if (isAuto) stopAutoMode("${src.displayName} needs YOU") else finishBusy("${src.displayName} needs YOU")
-                    return@captureFromActiveApp
-                }
-                if (parsed.errorBannerReason != null) {
-                    RelayStore.log("STOP: ${src.displayName} error (${parsed.errorBannerReason})")
-                    if (isAuto) stopAutoMode("Stopped: ${parsed.errorBannerReason}") else finishBusy("Error: ${parsed.errorBannerReason}")
-                    return@captureFromActiveApp
+                val ctx = RelayStore.validationContext()
+                var result = Validator.validate(rawText, ctx)
+
+                // On Turn 0 (initial manual 1-tap before any RE is expected), allow raw prompt handoff
+                if (!isAuto && RelayStore.expectedReplyTurnId == 0 &&
+                    result is ValidationResult.FormatError && result.reason == "NO_ENVELOPE"
+                ) {
+                    val norm = Validator.normalize(rawText)
+                    val hash = norm.hashCode().toString()
+                    result = ValidationResult.Forward(norm, MessageType.SPEC, hash, null)
                 }
 
-                val expected = RelayStore.expectedReplyTurnId
-                if (isAuto && expected > 0) {
-                    val formatBad = !parsed.usedEnvelope || parsed.echoedTurnId != expected
-                    if (formatBad) {
-                        if (RelayStore.repairAttemptsForTurn < 1) {
+                when (result) {
+                    is ValidationResult.Done -> {
+                        RelayStore.log("STOP: ${src.displayName} signaled [[DONE]]")
+                        if (isAuto) stopAutoMode("DONE", BatonState.STOPPED)
+                        else {
+                            RelayStore.transition(applicationContext, BatonState.STOPPED, "DONE")
+                            finishBusy("${src.displayName} sent [[DONE]]")
+                        }
+                    }
+
+                    is ValidationResult.AskUser -> {
+                        RelayStore.log("ASK_USER from ${src.displayName}: ${result.text.take(120)}")
+                        if (isAuto) stopAutoMode("ASK_USER", BatonState.STOPPED)
+                        else {
+                            RelayStore.transition(applicationContext, BatonState.STOPPED, "ASK_USER")
+                            finishBusy("${src.displayName} needs YOU")
+                        }
+                    }
+
+                    is ValidationResult.Stop -> {
+                        RelayStore.log("STOP (${result.reason}) from ${src.displayName}")
+                        if (isAuto) stopAutoMode(result.reason, BatonState.STOPPED)
+                        else {
+                            RelayStore.transition(applicationContext, BatonState.STOPPED, result.reason)
+                            finishBusy("Stopped: ${result.reason}")
+                        }
+                    }
+
+                    is ValidationResult.Hold -> {
+                        RelayStore.log("HOLD (${result.reason}) — pasting WITHOUT auto-send")
+                        RelayStore.turnCounter++
+                        val nextTurn = RelayStore.turnCounter
+                        RelayStore.expectedReplyTurnId = nextTurn
+                        val wrapped = EnvelopeParser.wrapOutgoing(nextTurn, fromRole, toRole, RelayStore.maxTurns, result.payloadOrEmpty())
+                        RelayStore.transition(applicationContext, BatonState.PAUSED, "HOLD:${result.reason}")
+                        deliverToApp(
+                            dst = dst,
+                            text = wrapped,
+                            autoClickSend = false,
+                            turnId = nextTurn,
+                            usedEnvelope = true,
+                            onDelivered = {
+                                if (isAuto) stopAutoMode("HOLD:${result.reason}", BatonState.PAUSED)
+                                else finishBusy("HOLD (${result.reason}) — Tap Send")
+                            }
+                        )
+                    }
+
+                    is ValidationResult.FormatError -> {
+                        val expected = RelayStore.expectedReplyTurnId
+                        if (isAuto && RelayStore.repairAttemptsForTurn < 1) {
                             RelayStore.repairAttemptsForTurn++
-                            RelayStore.log("FORMAT VIOLATION (expected RE: $expected, env=${parsed.usedEnvelope}, got=${parsed.echoedTurnId}) — sending 1-time repair to ${src.displayName}")
+                            RelayStore.saveState(applicationContext)
+                            RelayStore.log("FORMAT_ERROR (${result.reason}, expected RE: $expected) — sending 1-time repair to ${src.displayName}")
                             val repairMsg = EnvelopeParser.buildRepairPrompt(expected)
                             deliverToApp(
                                 dst = src,
@@ -400,70 +460,69 @@ class BatonAccessibilityService : AccessibilityService() {
                                 autoClickSend = true,
                                 turnId = expected,
                                 usedEnvelope = true,
-                                holdReason = null,
                                 onDelivered = { clicked ->
                                     if (!clicked) {
-                                        stopAutoMode("Repair send failed")
+                                        stopAutoMode("REPAIR_SEND_FAILED", BatonState.PAUSED)
                                     } else {
                                         waitForPeerCompletion(src, dst, fromRole, toRole, expected, session)
                                     }
                                 }
                             )
-                            return@captureFromActiveApp
                         } else {
-                            stopAutoMode("Format error twice (RE: $expected)")
-                            return@captureFromActiveApp
+                            val stopReason = if (RelayStore.repairAttemptsForTurn >= 1) "FORMAT_TWICE" else "FORMAT:${result.reason}"
+                            RelayStore.log("STOP: $stopReason")
+                            if (isAuto) stopAutoMode(stopReason, BatonState.STOPPED)
+                            else {
+                                RelayStore.transition(applicationContext, BatonState.STOPPED, stopReason)
+                                finishBusy(stopReason)
+                            }
                         }
                     }
-                }
 
-                if (RelayStore.isDuplicate(parsed.payload)) {
-                    RelayStore.log("BLOCKED duplicate payload (${parsed.payload.length} chars)")
-                    if (isAuto) stopAutoMode("Duplicate blocked") else finishBusy("Duplicate blocked")
-                    return@captureFromActiveApp
-                }
+                    is ValidationResult.Forward -> {
+                        RelayStore.transition(applicationContext, BatonState.VALIDATED)
+                        RelayStore.turnCounter++
+                        RelayStore.repairAttemptsForTurn = 0
+                        val nextTurn = RelayStore.turnCounter
+                        RelayStore.expectedReplyTurnId = nextTurn
+                        val wrapped = EnvelopeParser.wrapOutgoing(nextTurn, fromRole, toRole, RelayStore.maxTurns, result.payload)
+                        RelayStore.recordForwarded(applicationContext, result.payload, result.payloadHash, result.normalizedErrorHash)
 
-                RelayStore.turnCounter++
-                RelayStore.repairAttemptsForTurn = 0
-                val nextTurn = RelayStore.turnCounter
-                RelayStore.expectedReplyTurnId = nextTurn
-                val wrapped = EnvelopeParser.wrapOutgoing(nextTurn, fromRole, toRole, RelayStore.maxTurns, parsed.payload)
-                val autoClickSend = parsed.holdReason == null
-                if (!autoClickSend) {
-                    RelayStore.log("HOLD FLAG (${parsed.holdReason}) — pasting WITHOUT auto-send")
-                }
-
-                RelayStore.rememberSent(parsed.payload)
-                deliverToApp(
-                    dst = dst,
-                    text = wrapped,
-                    autoClickSend = autoClickSend,
-                    turnId = nextTurn,
-                    usedEnvelope = parsed.usedEnvelope,
-                    holdReason = parsed.holdReason,
-                    onDelivered = { clicked ->
-                        if (!autoClickSend) {
-                            if (isAuto) stopAutoMode("HOLD (${parsed.holdReason})") else finishBusy("HOLD (${parsed.holdReason})")
-                            return@deliverToApp
-                        }
-                        if (!clicked) {
-                            if (isAuto) stopAutoMode("Send button not clicked in ${dst.displayName}") else finishBusy("Pasted in ${dst.displayName} (tap Send)")
-                            return@deliverToApp
-                        }
-                        if (!isAuto) {
-                            finishBusy("Sent #$nextTurn -> ${dst.displayName}")
-                            return@deliverToApp
-                        }
-                        if (nextTurn >= RelayStore.maxTurns) {
-                            stopAutoMode("Done $nextTurn/${RelayStore.maxTurns} turns")
-                            return@deliverToApp
-                        }
-                        waitForPeerCompletion(dst, src, toRole, fromRole, nextTurn, session)
+                        deliverToApp(
+                            dst = dst,
+                            text = wrapped,
+                            autoClickSend = true,
+                            turnId = nextTurn,
+                            usedEnvelope = true,
+                            onDelivered = { clicked ->
+                                if (!clicked) {
+                                    if (isAuto) stopAutoMode("SEND_NOT_CLICKED", BatonState.PAUSED)
+                                    else {
+                                        RelayStore.transition(applicationContext, BatonState.PAUSED, "SEND_NOT_CLICKED")
+                                        finishBusy("Pasted in ${dst.displayName} (tap Send)")
+                                    }
+                                    return@deliverToApp
+                                }
+                                RelayStore.transition(applicationContext, BatonState.SENT, "#$nextTurn")
+                                if (!isAuto) {
+                                    RelayStore.transition(applicationContext, BatonState.DELIVERED, "#$nextTurn")
+                                    finishBusy("Sent #$nextTurn -> ${dst.displayName}")
+                                    return@deliverToApp
+                                }
+                                if (nextTurn >= RelayStore.maxTurns) {
+                                    stopAutoMode("DONE_${nextTurn}/${RelayStore.maxTurns}", BatonState.STOPPED)
+                                    return@deliverToApp
+                                }
+                                waitForPeerCompletion(dst, src, toRole, fromRole, nextTurn, session)
+                            }
+                        )
                     }
-                )
+                }
             }
         }, delayBeforeCapture)
     }
+
+    private fun ValidationResult.Hold.payloadOrEmpty(): String = "[HOLD: $reason — review before sending]"
 
     private fun waitForPeerCompletion(
         activePeer: AppProfile,
@@ -473,6 +532,7 @@ class BatonAccessibilityService : AccessibilityService() {
         turnId: Int,
         session: Int
     ) {
+        RelayStore.transition(applicationContext, BatonState.GENERATING, activePeer.displayName)
         updateStatus("Waiting ${activePeer.displayName} (#$turnId)...")
         RelayStore.log("AUTO WAIT: Watching ${activePeer.displayName} for reply #$turnId...")
         mainHandler.postDelayed({
@@ -488,6 +548,11 @@ class BatonAccessibilityService : AccessibilityService() {
                 stableCount = 0
             )
         }, 3500L)
+    }
+
+    private fun hasClosingMarkerAtEnd(text: String): Boolean {
+        val lastLine = text.lines().lastOrNull { it.isNotBlank() }?.trim() ?: return false
+        return lastLine == "[[/TO_PEER]]" || lastLine == "[[DONE]]" || lastLine == "[[/ASK_USER]]"
     }
 
     private fun pollPeerCompletion(
@@ -506,7 +571,7 @@ class BatonAccessibilityService : AccessibilityService() {
             return
         }
         if (poll >= GEN_MAX_POLLS) {
-            stopAutoMode("Timeout waiting for ${activePeer.displayName}")
+            stopAutoMode("TIMEOUT", BatonState.PAUSED)
             return
         }
 
@@ -523,11 +588,16 @@ class BatonAccessibilityService : AccessibilityService() {
         val sample = root?.let { extractBottomMessageText(it, logDetails = false) }?.trim()
         val isOwnPrompt = sample != null && (sample.startsWith("[BATON #") || sample.startsWith("FORMAT ERROR:"))
 
-        if (!sample.isNullOrBlank() && !isOwnPrompt) {
+        // Claude spec: closing marker on last non-empty line is primary gate; >= 30 chars is backstop
+        val hasClosingMarker = sample != null && hasClosingMarkerAtEnd(sample)
+        val readyCandidate = !sample.isNullOrBlank() && !isOwnPrompt && (hasClosingMarker || sample.length >= 30)
+
+        if (readyCandidate && sample != null) {
             val newStable = if (sample == lastSample) stableCount + 1 else 1
             if (newStable >= 2) {
+                RelayStore.transition(applicationContext, BatonState.CANDIDATE, activePeer.displayName)
                 updateStatus("Cooldown ${AUTO_COOLDOWN_MS / 1000}s -> ${nextTarget.displayName}")
-                RelayStore.log("AUTO READY (#$turnId): ${activePeer.displayName} stabilized (${sample.length} chars); cooling down ${AUTO_COOLDOWN_MS / 1000}s")
+                RelayStore.log("AUTO READY (#$turnId): ${activePeer.displayName} stabilized (${sample.length} chars, marker=$hasClosingMarker); cooling down ${AUTO_COOLDOWN_MS / 1000}s")
                 busy = false
                 mainHandler.postDelayed({
                     if (!RelayStore.autoRunning || session != autoSessionToken) return@postDelayed
@@ -669,10 +739,7 @@ class BatonAccessibilityService : AccessibilityService() {
             return null
         }
 
-        // Sort top-to-bottom so we can walk backward from the bottom-most AI paragraph
         val topDown = cands.sortedWith(compareBy<TxtCand> { it.topY }.thenBy { it.leftX })
-
-        // Walk upward from the bottom-most candidate to merge all paragraphs of the SAME AI reply
         val replyBlocks = mutableListOf<TxtCand>()
         var nextTopY: Int? = null
         for (i in topDown.indices.reversed()) {
@@ -683,7 +750,6 @@ class BatonAccessibilityService : AccessibilityService() {
                 c.text.startsWith("FORMAT ERROR:")
             if (isPromptBoundary) break
 
-            // Right-aligned user bubble check (user messages sit on the right side of the screen)
             val isRightUserBubble = c.leftX > (screenW * 0.28f).toInt() && c.rightX > (screenW * 0.85f).toInt()
             if (isRightUserBubble) {
                 if (replyBlocks.isNotEmpty()) break else continue
@@ -691,7 +757,6 @@ class BatonAccessibilityService : AccessibilityService() {
 
             if (nextTopY != null) {
                 val gap = nextTopY - c.bottomY
-                // A large gap (> 56dp) separates two distinct chat messages, unless we're inside an envelope
                 val hasOpenEnvAbove = replyBlocks.none { it.text.contains("[[TO_PEER]]") } &&
                     replyBlocks.any { it.text.contains("[[/TO_PEER]]") || it.text.startsWith("RE:") }
                 if (gap > dp(56) && !hasOpenEnvAbove && replyBlocks.sumOf { it.text.length } >= 25) {
@@ -737,7 +802,6 @@ class BatonAccessibilityService : AccessibilityService() {
         autoClickSend: Boolean,
         turnId: Int,
         usedEnvelope: Boolean,
-        holdReason: String?,
         onDelivered: (Boolean) -> Unit
     ) {
         updateStatus("Switching -> ${dst.displayName}...")
