@@ -58,6 +58,17 @@ object AppProfiles {
         return next
     }
 
+    fun swap(context: Context) {
+        val prevA = appAKey
+        appAKey = appBKey
+        appBKey = prevA
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_APP_A, appAKey)
+            .putString(KEY_APP_B, appBKey)
+            .apply()
+    }
+
     fun recordLearnedActivity(context: Context, packageName: String, className: String): Boolean {
         val profile = all.firstOrNull { it.packageName == packageName } ?: return false
         if (profile.key == "gemini") return false // Always launch Gemini via com.google.android.apps.bard

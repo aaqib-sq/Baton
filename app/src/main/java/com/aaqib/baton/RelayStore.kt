@@ -66,6 +66,7 @@ object RelayStore {
     var onOverlayVisibilityChanged: ((Boolean) -> Unit)? = null
     var onAutoStateChanged: ((Boolean) -> Unit)? = null
     var onNotificationStopRequested: (() -> Unit)? = null
+    var onAutoActionRequested: ((Boolean) -> Unit)? = null
 
     private fun newSessionId(): String = UUID.randomUUID().toString().take(6)
 

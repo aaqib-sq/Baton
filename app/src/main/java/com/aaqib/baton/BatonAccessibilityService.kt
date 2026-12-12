@@ -84,6 +84,15 @@ class BatonAccessibilityService : AccessibilityService() {
                 }
             }
         }
+        RelayStore.onAutoActionRequested = { start ->
+            mainHandler.post {
+                if (start) {
+                    if (!RelayStore.autoRunning) startAutoLoop()
+                } else {
+                    if (RelayStore.autoRunning) stopAutoMode("Stopped from app", BatonState.PAUSED)
+                }
+            }
+        }
         if (!screenOffReceiverRegistered) {
             registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
             screenOffReceiverRegistered = true
@@ -111,6 +120,7 @@ class BatonAccessibilityService : AccessibilityService() {
         RelayStore.onOverlayVisibilityChanged = null
         RelayStore.onAutoStateChanged = null
         RelayStore.onNotificationStopRequested = null
+        RelayStore.onAutoActionRequested = null
         RelayStore.notifyListeners()
         return super.onUnbind(intent)
     }
@@ -123,6 +133,7 @@ class BatonAccessibilityService : AccessibilityService() {
         RelayStore.onOverlayVisibilityChanged = null
         RelayStore.onAutoStateChanged = null
         RelayStore.onNotificationStopRequested = null
+        RelayStore.onAutoActionRequested = null
         RelayStore.notifyListeners()
         super.onDestroy()
     }
@@ -142,37 +153,34 @@ class BatonAccessibilityService : AccessibilityService() {
         windowManager = wm
 
         val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(8), dp(6), dp(8), dp(6))
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(48)
+            setPadding(dp(7), dp(7), dp(7), dp(7))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#EE0E1117"))
-                cornerRadius = dp(14).toFloat()
-                setStroke(dp(1), Color.parseColor("#F5A623"))
+                setColor(Color.parseColor("#E61E1E20"))
+                cornerRadius = dp(999).toFloat()
+                setStroke(dp(1).coerceAtLeast(1), Color.parseColor("#26FFFFFF"))
             }
         }
 
-        val btnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
         val dragHandle = TextView(this).apply {
-            text = "≡"
-            setTextColor(Color.parseColor("#F5A623"))
-            textSize = 15f
+            text = "⋮⋮"
+            setTextColor(Color.parseColor("#99EBEBF5"))
+            textSize = 14f
             setTypeface(null, Typeface.BOLD)
-            setPadding(dp(4), dp(2), dp(8), dp(2))
+            setPadding(dp(6), dp(4), dp(6), dp(4))
         }
 
-        val btnAB = makePillButton("A➔B", "#F5A623", "#0E1117") {
+        val btnAB = makePillButton("A➔B", "#F5A623", "#000000") {
             if (RelayStore.autoRunning) stopAutoMode("Manual tap", BatonState.PAUSED)
             runRelayHop(AppProfiles.getAppA(), AppProfiles.getAppB(), "ARCHITECT", "BUILDER", isAuto = false)
         }
-        val btnBA = makePillButton("B➔A", "#2563EB", "#FFFFFF") {
+        val btnBA = makePillButton("B➔A", "#0974DF", "#FFFFFF") {
             if (RelayStore.autoRunning) stopAutoMode("Manual tap", BatonState.PAUSED)
             runRelayHop(AppProfiles.getAppB(), AppProfiles.getAppA(), "BUILDER", "ARCHITECT", isAuto = false)
         }
-        val autoBtn = makePillButton("AUTO", "#10B981", "#0E1117") {
+        val autoBtn = makePillButton("AUTO", "#30D158", "#000000") {
             if (RelayStore.autoRunning) {
                 stopAutoMode("Stopped by user", BatonState.PAUSED)
             } else {
@@ -180,24 +188,13 @@ class BatonAccessibilityService : AccessibilityService() {
             }
         }
         btnAuto = autoBtn
-        val btnApp = makePillButton("APP", "#1F2937", "#F5A623") { openMainApp() }
+        val btnApp = makePillButton("APP", "#5C787880", "#FFFFFF", marginEndDp = 0) { openMainApp() }
 
-        btnRow.addView(dragHandle)
-        btnRow.addView(btnAB)
-        btnRow.addView(btnBA)
-        btnRow.addView(autoBtn)
-        btnRow.addView(btnApp)
-
-        val status = TextView(this).apply {
-            text = "Baton Phase 3 Ready"
-            setTextColor(Color.parseColor("#9CA3AF"))
-            textSize = 10f
-            setPadding(dp(4), dp(4), dp(4), 0)
-        }
-        statusText = status
-
-        root.addView(btnRow)
-        root.addView(status)
+        root.addView(dragHandle)
+        root.addView(btnAB)
+        root.addView(btnBA)
+        root.addView(autoBtn)
+        root.addView(btnApp)
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -207,8 +204,8 @@ class BatonAccessibilityService : AccessibilityService() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dp(12)
-            y = dp(100)
+            x = dp(16)
+            y = dp(120)
         }
 
         fun makeUnifiedTouchListener(onTap: (() -> Unit)? = null): View.OnTouchListener {
@@ -262,7 +259,6 @@ class BatonAccessibilityService : AccessibilityService() {
 
         root.setOnTouchListener(makeUnifiedTouchListener())
         dragHandle.setOnTouchListener(makeUnifiedTouchListener())
-        status.setOnTouchListener(makeUnifiedTouchListener())
         btnAB.setOnTouchListener(makeUnifiedTouchListener {
             if (RelayStore.autoRunning) stopAutoMode("Manual tap", BatonState.PAUSED)
             runRelayHop(AppProfiles.getAppA(), AppProfiles.getAppB(), "ARCHITECT", "BUILDER", isAuto = false)
@@ -294,28 +290,36 @@ class BatonAccessibilityService : AccessibilityService() {
     private fun updateAutoButtonUi(running: Boolean) {
         val btn = btnAuto ?: return
         btn.text = if (running) "STOP" else "AUTO"
-        btn.setTextColor(Color.parseColor(if (running) "#FFFFFF" else "#0E1117"))
+        btn.setTextColor(Color.parseColor(if (running) "#FFFFFF" else "#000000"))
         btn.background = GradientDrawable().apply {
-            setColor(Color.parseColor(if (running) "#EF4444" else "#10B981"))
-            cornerRadius = dp(8).toFloat()
+            setColor(Color.parseColor(if (running) "#FF453A" else "#30D158"))
+            cornerRadius = dp(999).toFloat()
         }
     }
 
-    private fun makePillButton(label: String, bgHex: String, fgHex: String, onClick: () -> Unit): TextView {
+    private fun makePillButton(
+        label: String,
+        bgHex: String,
+        fgHex: String,
+        marginEndDp: Int = 6,
+        onClick: () -> Unit
+    ): TextView {
         return TextView(this).apply {
             text = label
-            textSize = 11f
+            textSize = 12f
+            gravity = Gravity.CENTER
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor(fgHex))
-            setPadding(dp(9), dp(5), dp(9), dp(5))
+            minimumHeight = dp(34)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
             background = GradientDrawable().apply {
                 setColor(Color.parseColor(bgHex))
-                cornerRadius = dp(8).toFloat()
+                cornerRadius = dp(999).toFloat()
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = dp(5) }
+                dp(34)
+            ).apply { if (marginEndDp > 0) marginEnd = dp(marginEndDp) }
             setOnClickListener { onClick() }
         }
     }
@@ -328,7 +332,8 @@ class BatonAccessibilityService : AccessibilityService() {
     }
 
     private fun updateStatus(msg: String) {
-        mainHandler.post { statusText?.text = msg }
+        RelayStore.lastStatus = msg
+        mainHandler.post { RelayStore.notifyListeners() }
     }
 
     private fun startAutoLoop() {
