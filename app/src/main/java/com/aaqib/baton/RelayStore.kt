@@ -210,7 +210,7 @@ object RelayStore {
     @Synchronized
     fun buildLogReport(): String {
         val sb = StringBuilder()
-        sb.appendLine("=== BATON PHASE 3 STEP D ===")
+        sb.appendLine("=== BATON PHASE 3 ===")
         sb.appendLine("Session: $sessionId | State: ${state.name}${if (pauseReason != null) "($pauseReason)" else ""}")
         sb.appendLine("App A (ARCHITECT): ${AppProfiles.getAppA().displayName} [${AppProfiles.getAppA().launchPackage}]")
         sb.appendLine("App B (BUILDER):   ${AppProfiles.getAppB().displayName} [${AppProfiles.getAppB().launchPackage}]")

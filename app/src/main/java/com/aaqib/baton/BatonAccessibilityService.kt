@@ -211,32 +211,74 @@ class BatonAccessibilityService : AccessibilityService() {
             y = dp(100)
         }
 
-        val dragListener = object : View.OnTouchListener {
-            private var initX = 0; private var initY = 0
-            private var touchX = 0f; private var touchY = 0f
-            override fun onTouch(v: View, event: MotionEvent): Boolean {
-                when (event.action) {
-                    MotionEvent.ACTION_DOWN -> {
-                        initX = params.x; initY = params.y
-                        touchX = event.rawX; touchY = event.rawY
-                        return true
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        val dx = (event.rawX - touchX).toInt()
-                        val dy = (event.rawY - touchY).toInt()
-                        if (abs(dx) > 2 || abs(dy) > 2) {
-                            params.x = initX + dx
-                            params.y = initY + dy
-                            try { wm.updateViewLayout(root, params) } catch (_: Exception) {}
+        fun makeUnifiedTouchListener(onTap: (() -> Unit)? = null): View.OnTouchListener {
+            val slop = dp(8)
+            return object : View.OnTouchListener {
+                private var initX = 0
+                private var initY = 0
+                private var touchX = 0f
+                private var touchY = 0f
+                private var dragging = false
+                override fun onTouch(v: View, event: MotionEvent): Boolean {
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            initX = params.x
+                            initY = params.y
+                            touchX = event.rawX
+                            touchY = event.rawY
+                            dragging = false
+                            return true
                         }
-                        return true
+                        MotionEvent.ACTION_MOVE -> {
+                            val dx = (event.rawX - touchX).toInt()
+                            val dy = (event.rawY - touchY).toInt()
+                            if (!dragging && (abs(dx) > slop || abs(dy) > slop)) {
+                                dragging = true
+                            }
+                            if (dragging) {
+                                val dm = resources.displayMetrics
+                                val maxX = (dm.widthPixels - root.width).coerceAtLeast(0)
+                                val maxY = (dm.heightPixels - root.height).coerceAtLeast(0)
+                                params.x = (initX + dx).coerceIn(0, maxX)
+                                params.y = (initY + dy).coerceIn(dp(24), maxY)
+                                try { wm.updateViewLayout(root, params) } catch (_: Exception) {}
+                            }
+                            return true
+                        }
+                        MotionEvent.ACTION_UP -> {
+                            if (!dragging) onTap?.invoke()
+                            dragging = false
+                            return true
+                        }
+                        MotionEvent.ACTION_CANCEL -> {
+                            dragging = false
+                            return true
+                        }
                     }
+                    return false
                 }
-                return false
             }
         }
-        dragHandle.setOnTouchListener(dragListener)
-        status.setOnTouchListener(dragListener)
+
+        root.setOnTouchListener(makeUnifiedTouchListener())
+        dragHandle.setOnTouchListener(makeUnifiedTouchListener())
+        status.setOnTouchListener(makeUnifiedTouchListener())
+        btnAB.setOnTouchListener(makeUnifiedTouchListener {
+            if (RelayStore.autoRunning) stopAutoMode("Manual tap", BatonState.PAUSED)
+            runRelayHop(AppProfiles.getAppA(), AppProfiles.getAppB(), "ARCHITECT", "BUILDER", isAuto = false)
+        })
+        btnBA.setOnTouchListener(makeUnifiedTouchListener {
+            if (RelayStore.autoRunning) stopAutoMode("Manual tap", BatonState.PAUSED)
+            runRelayHop(AppProfiles.getAppB(), AppProfiles.getAppA(), "BUILDER", "ARCHITECT", isAuto = false)
+        })
+        autoBtn.setOnTouchListener(makeUnifiedTouchListener {
+            if (RelayStore.autoRunning) {
+                stopAutoMode("Stopped by user", BatonState.PAUSED)
+            } else {
+                startAutoLoop()
+            }
+        })
+        btnApp.setOnTouchListener(makeUnifiedTouchListener { openMainApp() })
 
         try {
             wm.addView(root, params)

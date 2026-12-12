@@ -14,22 +14,27 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.Gravity
-import android.widget.Button
+import android.view.View
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var statusBanner: TextView
-    private lateinit var metaBanner: TextView
-    private lateinit var btnAppA: Button
-    private lateinit var btnAppB: Button
-    private lateinit var btnTogglePill: Button
-    private lateinit var btnBattery: Button
+    private lateinit var statusDot: TextView
+    private lateinit var statusLabel: TextView
+    private lateinit var turnBadge: TextView
+    private lateinit var appAName: TextView
+    private lateinit var appBName: TextView
+    private lateinit var btnAccess: TextView
+    private lateinit var btnBattery: TextView
+    private lateinit var btnTogglePill: TextView
     private lateinit var logText: TextView
 
     private val storeListener: () -> Unit = { runOnUiThread { refreshUi() } }
@@ -37,6 +42,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, true)
+        window.statusBarColor = Color.parseColor("#0B0E14")
+        window.navigationBarColor = Color.parseColor("#0B0E14")
+
         AppProfiles.load(applicationContext)
         BatonNotifier.ensureChannels(applicationContext)
         RelayStore.loadState(applicationContext)
@@ -52,132 +61,237 @@ class MainActivity : AppCompatActivity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#0E1117"))
-            setPadding(dp(16), dp(22), dp(16), dp(16))
+            setBackgroundColor(Color.parseColor("#0B0E14"))
+            setPadding(dp(16), dp(14), dp(16), dp(14))
         }
 
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            v.setPadding(dp(16), bars.top + dp(14), dp(16), bars.bottom + dp(14))
+            insets
+        }
+
+        // 1. Top Header
         val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(8))
+            setPadding(0, 0, 0, dp(12))
         }
-        val titleCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
+        val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val title = TextView(this).apply {
             text = "Baton"
-            textSize = 22f
+            textSize = 24f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#F5A623"))
         }
         val sub = TextView(this).apply {
-            text = "v$verName • Deterministic AI Relay"
+            text = "v$verName • AI-to-AI Relay"
             textSize = 12f
-            setTextColor(Color.parseColor("#9CA3AF"))
+            setTextColor(Color.parseColor("#8B95A5"))
         }
         titleCol.addView(title)
         titleCol.addView(sub)
 
-        metaBanner = TextView(this).apply {
-            textSize = 11f
+        turnBadge = TextView(this).apply {
+            textSize = 12f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#F5A623"))
-            setPadding(dp(10), dp(5), dp(10), dp(5))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#161B22"))
-                cornerRadius = dp(8).toFloat()
-                setStroke(dp(1), Color.parseColor("#2A3342"))
-            }
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = roundRect("#161C26", 20, "#2A3444")
         }
         headerRow.addView(titleCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        headerRow.addView(metaBanner)
+        headerRow.addView(turnBadge)
 
-        statusBanner = TextView(this).apply {
+        // 2. Live Status Card
+        val statusCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = roundRect("#121721", 14, "#222B3A")
+        }
+        statusDot = TextView(this).apply {
+            text = "●"
+            textSize = 14f
+            setPadding(0, 0, dp(8), 0)
+        }
+        statusLabel = TextView(this).apply {
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        statusCard.addView(statusDot)
+        statusCard.addView(statusLabel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        // 3. App A & App B Dual Cards
+        val appsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(12), 0, dp(10))
         }
 
-        val pickRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(10), 0, dp(6))
+        val cardA = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = roundRect("#121721", 14, "#2B2418")
+            setOnClickListener {
+                val next = AppProfiles.cycleAppA(applicationContext)
+                RelayStore.log("Selected App A = ${next.displayName}")
+                refreshUi()
+            }
         }
-        btnAppA = makeButton("A (Arch): Gemini", "#161B22", "#F5A623", "#2A3342") {
-            val next = AppProfiles.cycleAppA(applicationContext)
-            RelayStore.log("Selected App A = ${next.displayName}")
-            refreshUi()
+        cardA.addView(TextView(this).apply {
+            text = "APP A • ARCHITECT"
+            textSize = 10f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#F5A623"))
+        })
+        appAName = TextView(this).apply {
+            textSize = 16f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#F3F4F6"))
+            setPadding(0, dp(2), 0, dp(8))
         }
-        btnAppB = makeButton("B (Build): Muse", "#161B22", "#60A5FA", "#2A3342") {
-            val next = AppProfiles.cycleAppB(applicationContext)
-            RelayStore.log("Selected App B = ${next.displayName}")
-            refreshUi()
+        val ruleABtn = makeChipButton("Copy Rule A", "#1F2633", "#34D399") {
+            copyToClipboard("Baton Contract A", EnvelopeParser.buildPeerContract(true), "Rule A copied!")
         }
-        pickRow.addView(btnAppA, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
-        pickRow.addView(btnAppB, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        cardA.addView(appAName)
+        cardA.addView(ruleABtn)
 
-        val contractRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 0, 0, dp(6))
+        val cardB = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = roundRect("#121721", 14, "#1C283B")
+            setOnClickListener {
+                val next = AppProfiles.cycleAppB(applicationContext)
+                RelayStore.log("Selected App B = ${next.displayName}")
+                refreshUi()
+            }
         }
-        val btnContractA = makeButton("Copy Rule A (Arch)", "#161B22", "#34D399", "#2A3342") {
-            copyToClipboard("Baton Contract A", EnvelopeParser.buildPeerContract(true), "Architect contract copied!")
+        cardB.addView(TextView(this).apply {
+            text = "APP B • BUILDER"
+            textSize = 10f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#60A5FA"))
+        })
+        appBName = TextView(this).apply {
+            textSize = 16f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#F3F4F6"))
+            setPadding(0, dp(2), 0, dp(8))
         }
-        val btnContractB = makeButton("Copy Rule B (Build)", "#161B22", "#34D399", "#2A3342") {
-            copyToClipboard("Baton Contract B", EnvelopeParser.buildPeerContract(false), "Builder contract copied!")
+        val ruleBBtn = makeChipButton("Copy Rule B", "#1F2633", "#34D399") {
+            copyToClipboard("Baton Contract B", EnvelopeParser.buildPeerContract(false), "Rule B copied!")
         }
-        contractRow.addView(btnContractA, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
-        contractRow.addView(btnContractB, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        cardB.addView(appBName)
+        cardB.addView(ruleBBtn)
 
-        val actionRow = LinearLayout(this).apply {
+        appsRow.addView(cardA, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+        appsRow.addView(cardB, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        // 4. Two Clean Control Rows (comfortable touch height)
+        val ctrlRow1 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 0, 0, dp(10))
+            setPadding(0, 0, 0, dp(8))
         }
-        val btnSettings = makeButton("Access", "#F5A623", "#0E1117") {
+        btnAccess = makeActionTile("Accessibility", "#F5A623", "#0B0E14") {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
-        btnBattery = makeButton("Battery", "#161B22", "#FBBF24", "#2A3342") {
+        btnBattery = makeActionTile("Battery", "#161C26", "#FBBF24", "#263040") {
             openBatterySettings()
         }
-        btnTogglePill = makeButton("Hide", "#161B22", "#F3F4F6", "#2A3342") {
+        val btnTestAlert = makeActionTile("Test Alert", "#161C26", "#60A5FA", "#263040") {
+            BatonNotifier.alert(applicationContext, "Baton Test Alert", "Voice notification check")
+            Toast.makeText(this, "Alert notification sent!", Toast.LENGTH_SHORT).show()
+        }
+        ctrlRow1.addView(btnAccess, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+        ctrlRow1.addView(btnBattery, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+        ctrlRow1.addView(btnTestAlert, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        val ctrlRow2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, dp(12))
+        }
+        btnTogglePill = makeActionTile("Hide Bubble", "#161C26", "#E5E7EB", "#263040") {
             RelayStore.toggleOverlay()
         }
-        val btnCopyLog = makeButton("Copy Log", "#161B22", "#F5A623", "#2A3342") {
+        val btnCopyLog = makeActionTile("Copy Log", "#161C26", "#F5A623", "#263040") {
             copyToClipboard("Baton Log", RelayStore.buildLogReport(), "Log copied!")
         }
-        val btnClear = makeButton("Reset", "#2A1215", "#F87171", "#4C1D24") {
+        val btnReset = makeActionTile("Reset", "#261317", "#F87171", "#4C1D24") {
             RelayStore.clearLogs(applicationContext)
         }
-        actionRow.addView(btnSettings, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f).apply { marginEnd = dp(4) })
-        actionRow.addView(btnBattery, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f).apply { marginEnd = dp(4) })
-        actionRow.addView(btnTogglePill, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.7f).apply { marginEnd = dp(4) })
-        actionRow.addView(btnCopyLog, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
-        actionRow.addView(btnClear, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f))
+        ctrlRow2.addView(btnTogglePill, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+        ctrlRow2.addView(btnCopyLog, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+        ctrlRow2.addView(btnReset, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-        val scroll = ScrollView(this).apply {
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#161B22"))
-                cornerRadius = dp(12).toFloat()
-                setStroke(dp(1), Color.parseColor("#2A3342"))
-            }
-            setPadding(dp(12), dp(12), dp(12), dp(12))
+        // 5. Activity Log Card
+        val logHeader = TextView(this).apply {
+            text = "ACTIVITY LOG"
+            textSize = 11f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#8B95A5"))
+            setPadding(dp(2), 0, 0, dp(6))
         }
 
+        val scroll = ScrollView(this).apply {
+            background = roundRect("#121721", 14, "#222B3A")
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+        }
         logText = TextView(this).apply {
             textSize = 11.5f
             typeface = Typeface.MONOSPACE
-            setTextColor(Color.parseColor("#E5E7EB"))
+            setTextColor(Color.parseColor("#D1D5DB"))
             setTextIsSelectable(true)
         }
         scroll.addView(logText)
 
         root.addView(headerRow)
-        root.addView(statusBanner)
-        root.addView(pickRow)
-        root.addView(contractRow)
-        root.addView(actionRow)
+        root.addView(statusCard)
+        root.addView(appsRow)
+        root.addView(ctrlRow1)
+        root.addView(ctrlRow2)
+        root.addView(logHeader)
         root.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
         setContentView(root)
+    }
+
+    private fun roundRect(bgHex: String, radiusDp: Int, strokeHex: String? = null): GradientDrawable {
+        return GradientDrawable().apply {
+            setColor(Color.parseColor(bgHex))
+            cornerRadius = dp(radiusDp).toFloat()
+            if (strokeHex != null) setStroke(dp(1), Color.parseColor(strokeHex))
+        }
+    }
+
+    private fun makeChipButton(label: String, bgHex: String, fgHex: String, onClick: () -> Unit): TextView {
+        return TextView(this).apply {
+            text = label
+            textSize = 11f
+            gravity = Gravity.CENTER
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor(fgHex))
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            background = roundRect(bgHex, 8, "#2A3444")
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun makeActionTile(
+        label: String,
+        bgHex: String,
+        fgHex: String,
+        strokeHex: String? = null,
+        onClick: () -> Unit
+    ): TextView {
+        return TextView(this).apply {
+            text = label
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor(fgHex))
+            setPadding(dp(8), dp(12), dp(8), dp(12))
+            background = roundRect(bgHex, 12, strokeHex)
+            setOnClickListener { onClick() }
+        }
     }
 
     private fun openBatterySettings() {
@@ -201,28 +315,6 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, toast, Toast.LENGTH_SHORT).show()
     }
 
-    private fun makeButton(
-        label: String,
-        bgHex: String,
-        fgHex: String,
-        strokeHex: String? = null,
-        onClick: () -> Unit
-    ): Button {
-        return Button(this).apply {
-            text = label
-            isAllCaps = false
-            textSize = 11f
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor(fgHex))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor(bgHex))
-                cornerRadius = dp(10).toFloat()
-                if (strokeHex != null) setStroke(dp(1), Color.parseColor(strokeHex))
-            }
-            setOnClickListener { onClick() }
-        }
-    }
-
     override fun onResume() {
         super.onResume()
         RelayStore.addListener(storeListener)
@@ -236,24 +328,40 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshUi() {
         val active = RelayStore.isServiceConnected
-        val reasonPart = if (RelayStore.pauseReason != null) "(${RelayStore.pauseReason})" else ""
-        statusBanner.text = if (active) {
-            "● ACTIVE [${RelayStore.state.name}$reasonPart] — ${RelayStore.lastStatus}"
+        val reasonPart = if (RelayStore.pauseReason != null) " (${RelayStore.pauseReason})" else ""
+        statusDot.setTextColor(Color.parseColor(if (active) "#34D399" else "#F87171"))
+        statusLabel.setTextColor(Color.parseColor(if (active) "#E5E7EB" else "#FCA5A5"))
+        statusLabel.text = if (active) {
+            "ACTIVE • ${RelayStore.state.name}$reasonPart"
         } else {
-            "○ OFF — Enable Baton in Accessibility"
+            "OFF • Enable Baton in Accessibility"
         }
-        statusBanner.setTextColor(Color.parseColor(if (active) "#34D399" else "#F87171"))
-        statusBanner.background = GradientDrawable().apply {
-            setColor(Color.parseColor(if (active) "#0D281E" else "#2A1215"))
-            cornerRadius = dp(10).toFloat()
-            setStroke(dp(1), Color.parseColor(if (active) "#14532D" else "#4C1D24"))
+
+        if (active) {
+            btnAccess.text = "Access ✓"
+            btnAccess.setTextColor(Color.parseColor("#34D399"))
+            btnAccess.background = roundRect("#102920", 12, "#1D4D3B")
+        } else {
+            btnAccess.text = "Enable Access"
+            btnAccess.setTextColor(Color.parseColor("#0B0E14"))
+            btnAccess.background = roundRect("#F5A623", 12)
         }
-        metaBanner.text = "Turn ${RelayStore.turnCounter}/${RelayStore.maxTurns}"
+
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        btnBattery.text = if (pm.isIgnoringBatteryOptimizations(packageName)) "Bat ✓" else "Battery"
-        btnAppA.text = "A (Arch): ${AppProfiles.getAppA().displayName}"
-        btnAppB.text = "B (Build): ${AppProfiles.getAppB().displayName}"
-        btnTogglePill.text = if (RelayStore.overlayVisible) "Hide" else "Show"
+        if (pm.isIgnoringBatteryOptimizations(packageName)) {
+            btnBattery.text = "Battery ✓"
+            btnBattery.setTextColor(Color.parseColor("#34D399"))
+            btnBattery.background = roundRect("#102920", 12, "#1D4D3B")
+        } else {
+            btnBattery.text = "Battery"
+            btnBattery.setTextColor(Color.parseColor("#FBBF24"))
+            btnBattery.background = roundRect("#161C26", 12, "#263040")
+        }
+
+        turnBadge.text = "Turn ${RelayStore.turnCounter}/${RelayStore.maxTurns}"
+        appAName.text = "${AppProfiles.getAppA().displayName} ▾"
+        appBName.text = "${AppProfiles.getAppB().displayName} ▾"
+        btnTogglePill.text = if (RelayStore.overlayVisible) "Hide Bubble" else "Show Bubble"
         logText.text = RelayStore.buildLogReport()
     }
 }
