@@ -1,4 +1,4 @@
 <resources>
     <string name="app_name">Baton</string>
-    <string name="accessibility_service_description">Baton Smart Split-Screen Relay — passes structured handoffs between two open AI apps with turn limits and instant pause.</string>
+    <string name="accessibility_service_description">Baton Relay — switches between selected AI apps and reads structured handoffs via Copy.</string>
 </resources>
