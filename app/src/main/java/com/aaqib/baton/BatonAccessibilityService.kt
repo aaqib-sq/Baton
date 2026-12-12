@@ -1093,42 +1093,53 @@ class BatonAccessibilityService : AccessibilityService() {
                 return@waitForForegroundWindow
             }
 
-            val input1 = root1?.let { findEditableNode(it) }
-            if (input1 == null) {
-                RelayStore.log("DELIVER FAIL: No editable input in ${dst.displayName}")
-                onDelivered(false, false)
-                return@waitForForegroundWindow
+            fun proceedWithInput(rootReady: AccessibilityNodeInfo, input1: AccessibilityNodeInfo) {
+                input1.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                input1.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+
+                mainHandler.postDelayed({
+                    val root2 = rootInActiveWindow ?: rootReady
+                    val freshInput = findEditableNode(root2) ?: input1
+                    val args = Bundle().apply {
+                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+                    }
+                    var filled = freshInput.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                    if (!filled) {
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("baton_payload", text))
+                        filled = freshInput.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                        RelayStore.log("SET_TEXT returned false; ACTION_PASTE fallback=$filled")
+                    }
+                    if (!filled) {
+                        RelayStore.log("DELIVER FAIL: Could not inject text in ${dst.displayName}")
+                        onDelivered(false, false)
+                        return@postDelayed
+                    }
+
+                    if (!autoClickSend) {
+                        onDelivered(false, false)
+                        return@postDelayed
+                    }
+
+                    pollAndClickSend(dst, turnId, usedEnvelope, verifyPrefix, attempt = 0, onDelivered = onDelivered)
+                }, 350)
             }
 
-            input1.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            input1.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-
-            mainHandler.postDelayed({
-                val root2 = rootInActiveWindow ?: root1
-                val freshInput = findEditableNode(root2) ?: input1
-                val args = Bundle().apply {
-                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+            fun pollInput(attempt: Int) {
+                val r = rootInActiveWindow ?: root1
+                val inp = r?.let { findEditableNode(it) }
+                if (r != null && inp != null) {
+                    proceedWithInput(r, inp)
+                    return
                 }
-                var filled = freshInput.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-                if (!filled) {
-                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("baton_payload", text))
-                    filled = freshInput.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-                    RelayStore.log("SET_TEXT returned false; ACTION_PASTE fallback=$filled")
-                }
-                if (!filled) {
-                    RelayStore.log("DELIVER FAIL: Could not inject text in ${dst.displayName}")
+                if (attempt >= 6) {
+                    RelayStore.log("DELIVER FAIL: No editable input in ${dst.displayName}")
                     onDelivered(false, false)
-                    return@postDelayed
+                    return
                 }
-
-                if (!autoClickSend) {
-                    onDelivered(false, false)
-                    return@postDelayed
-                }
-
-                pollAndClickSend(dst, turnId, usedEnvelope, verifyPrefix, attempt = 0, onDelivered = onDelivered)
-            }, 350)
+                mainHandler.postDelayed({ pollInput(attempt + 1) }, 250)
+            }
+            pollInput(0)
         }
     }
 
