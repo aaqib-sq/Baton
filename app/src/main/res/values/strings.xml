@@ -1,4 +1,4 @@
 <resources>
     <string name="app_name">Baton</string>
-    <string name="accessibility_service_description">Baton Relay — switches between selected AI apps and reads structured handoffs via Copy.</string>
+    <string name="accessibility_service_description">Baton Relay — captures replies via Copy, validates Turn ID & envelopes, switches apps directly, and delivers to peer.</string>
 </resources>

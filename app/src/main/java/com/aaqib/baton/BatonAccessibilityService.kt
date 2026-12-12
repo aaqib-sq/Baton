@@ -8,8 +8,10 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
@@ -17,6 +19,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.abs
@@ -27,6 +30,7 @@ class BatonAccessibilityService : AccessibilityService() {
     private var overlayView: LinearLayout? = null
     private var statusText: TextView? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile private var busy = false
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -45,11 +49,7 @@ class BatonAccessibilityService : AccessibilityService() {
         if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
         val cls = event.className?.toString() ?: return
-        if (AppProfiles.recordLearnedActivity(applicationContext, pkg, cls)) {
-            val name = AppProfiles.all.firstOrNull { it.packageName == pkg }?.displayName ?: pkg
-            RelayStore.log("CAPTURED $name Activity: $cls")
-            updatePillStatus("Learned $name activity")
-        }
+        AppProfiles.recordLearnedActivity(applicationContext, pkg, cls)
     }
 
     override fun onInterrupt() {}
@@ -100,19 +100,21 @@ class BatonAccessibilityService : AccessibilityService() {
             setPadding(dp(4), dp(2), dp(8), dp(2))
         }
 
-        val btnGoA = makePillButton("GO A", "#F5A623", "#0E1117") { launchProfile(AppProfiles.getAppA()) }
-        val btnGoB = makePillButton("GO B", "#2563EB", "#FFFFFF") { launchProfile(AppProfiles.getAppB()) }
-        val btnClip = makePillButton("CLIP", "#10B981", "#0E1117") { testClipboardHop() }
+        val btnAB = makePillButton("A➔B", "#F5A623", "#0E1117") {
+            runFullRelay(AppProfiles.getAppA(), AppProfiles.getAppB(), "ARCHITECT", "BUILDER")
+        }
+        val btnBA = makePillButton("B➔A", "#2563EB", "#FFFFFF") {
+            runFullRelay(AppProfiles.getAppB(), AppProfiles.getAppA(), "BUILDER", "ARCHITECT")
+        }
         val btnApp = makePillButton("APP", "#1F2937", "#F5A623") { openMainApp() }
 
         btnRow.addView(dragHandle)
-        btnRow.addView(btnGoA)
-        btnRow.addView(btnGoB)
-        btnRow.addView(btnClip)
+        btnRow.addView(btnAB)
+        btnRow.addView(btnBA)
         btnRow.addView(btnApp)
 
         val status = TextView(this).apply {
-            text = "Step 1: Test GO A / GO B / CLIP"
+            text = "Baton Relay Ready"
             setTextColor(Color.parseColor("#9CA3AF"))
             textSize = 10f
             setPadding(dp(4), dp(4), dp(4), 0)
@@ -135,10 +137,8 @@ class BatonAccessibilityService : AccessibilityService() {
         }
 
         val dragListener = object : View.OnTouchListener {
-            private var initX = 0
-            private var initY = 0
-            private var touchX = 0f
-            private var touchY = 0f
+            private var initX = 0; private var initY = 0
+            private var touchX = 0f; private var touchY = 0f
             override fun onTouch(v: View, event: MotionEvent): Boolean {
                 when (event.action) {
                     MotionEvent.ACTION_DOWN -> {
@@ -178,7 +178,7 @@ class BatonAccessibilityService : AccessibilityService() {
             textSize = 11f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor(fgHex))
-            setPadding(dp(8), dp(5), dp(8), dp(5))
+            setPadding(dp(10), dp(5), dp(10), dp(5))
             background = GradientDrawable().apply {
                 setColor(Color.parseColor(bgHex))
                 cornerRadius = dp(8).toFloat()
@@ -198,13 +198,27 @@ class BatonAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun updatePillStatus(msg: String) {
+    private fun updateStatus(msg: String) {
         mainHandler.post { statusText?.text = msg }
     }
 
-    private fun launchProfile(profile: AppProfile) {
+    private fun launchProfile(profile: AppProfile): Boolean {
         val flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-        // Try explicit learned component first (crucial for Gemini inside Google app)
+        // For Gemini, always launch via com.google.android.apps.bard so Gemini opens (not Google Search)
+        if (profile.launchPackage != profile.packageName) {
+            val bardIntent = packageManager.getLaunchIntentForPackage(profile.launchPackage)
+            if (bardIntent != null) {
+                bardIntent.addFlags(flags)
+                try {
+                    startActivity(bardIntent)
+                    RelayStore.log("LAUNCH ${profile.displayName} via ${profile.launchPackage}")
+                    return true
+                } catch (e: Exception) {
+                    RelayStore.log("LAUNCH FAIL (${profile.launchPackage}): ${e.message}")
+                }
+            }
+        }
+
         val learned = profile.launchActivity
         if (!learned.isNullOrBlank()) {
             try {
@@ -213,43 +227,174 @@ class BatonAccessibilityService : AccessibilityService() {
                     addFlags(flags)
                 }
                 startActivity(explicit)
-                RelayStore.log("SWITCH PASS (${profile.displayName}) via explicit component: $learned")
-                updatePillStatus("Switched ➔ ${profile.displayName}")
-                return
-            } catch (e: Exception) {
-                RelayStore.log("Explicit switch failed for ${profile.displayName} (${e.javaClass.simpleName}), trying launcher...")
-            }
+                RelayStore.log("LAUNCH ${profile.displayName} via $learned")
+                return true
+            } catch (_: Exception) {}
         }
 
-        val launchIntent = packageManager.getLaunchIntentForPackage(profile.packageName)
-        if (launchIntent != null) {
-            launchIntent.addFlags(flags)
+        val fallback = packageManager.getLaunchIntentForPackage(profile.packageName)
+        if (fallback != null) {
+            fallback.addFlags(flags)
             try {
-                startActivity(launchIntent)
-                RelayStore.log("SWITCH PASS (${profile.displayName}) via package launch")
-                updatePillStatus("Launched ➔ ${profile.displayName}")
+                startActivity(fallback)
+                RelayStore.log("LAUNCH ${profile.displayName} via package")
+                return true
             } catch (e: Exception) {
-                RelayStore.log("SWITCH FAIL (${profile.displayName}): ${e.message}")
-                updatePillStatus("Switch FAIL: ${profile.displayName}")
+                RelayStore.log("LAUNCH FAIL (${profile.displayName}): ${e.message}")
             }
+        }
+        return false
+    }
+
+    private fun runFullRelay(src: AppProfile, dst: AppProfile, fromRole: String, toRole: String) {
+        if (busy) {
+            updateStatus("Busy...")
+            return
+        }
+        busy = true
+        updateStatus("Capturing ${src.displayName}...")
+        RelayStore.log("--- HOP: ${src.displayName} ($fromRole) -> ${dst.displayName} ($toRole) ---")
+
+        val currentPkg = rootInActiveWindow?.packageName?.toString()
+        val delayBeforeCapture = if (currentPkg == src.packageName) {
+            100L
         } else {
-            RelayStore.log("SWITCH FAIL (${profile.displayName}): getLaunchIntentForPackage returned null")
-            updatePillStatus("Not installed / blocked")
+            if (!launchProfile(src)) {
+                finishBusy("Cannot open ${src.displayName}")
+                return
+            }
+            700L
+        }
+
+        mainHandler.postDelayed({
+            captureFromActiveApp(src) { rawText, method ->
+                if (rawText.isNullOrBlank()) {
+                    finishBusy("Capture failed in ${src.displayName}")
+                    return@captureFromActiveApp
+                }
+                RelayStore.log("CAPTURED ${rawText.length} chars via $method")
+                val parsed = EnvelopeParser.parse(rawText)
+                if (parsed.isDone) {
+                    RelayStore.log("STOP: ${src.displayName} signaled [[DONE]]")
+                    finishBusy("${src.displayName} sent [[DONE]]")
+                    return@captureFromActiveApp
+                }
+                if (parsed.isAskUser) {
+                    RelayStore.log("ASK_USER from ${src.displayName}: ${parsed.payload.take(120)}")
+                    finishBusy("${src.displayName} needs YOU")
+                    return@captureFromActiveApp
+                }
+                if (RelayStore.isDuplicate(parsed.payload)) {
+                    RelayStore.log("BLOCKED duplicate payload (${parsed.payload.length} chars)")
+                    finishBusy("Duplicate blocked")
+                    return@captureFromActiveApp
+                }
+
+                RelayStore.turnCounter++
+                val nextTurn = RelayStore.turnCounter
+                val wrapped = EnvelopeParser.wrapOutgoing(nextTurn, fromRole, toRole, RelayStore.maxTurns, parsed.payload)
+                val autoClickSend = parsed.holdReason == null
+                if (!autoClickSend) {
+                    RelayStore.log("HOLD FLAG (${parsed.holdReason}) — will paste WITHOUT auto-send")
+                }
+
+                RelayStore.rememberSent(parsed.payload)
+                deliverToApp(dst, wrapped, autoClickSend, nextTurn, parsed.usedEnvelope, parsed.holdReason)
+            }
+        }, delayBeforeCapture)
+    }
+
+    private fun captureFromActiveApp(src: AppProfile, onDone: (String?, String) -> Unit) {
+        val root = rootInActiveWindow
+        if (root == null) {
+            RelayStore.log("Capture error: rootInActiveWindow is null")
+            onDone(null, "none")
+            return
+        }
+
+        val copyBtn = findBottomMessageCopyButton(root)
+        if (copyBtn != null) {
+            // Sentinel Nonce check: write nonce before clicking Copy
+            val nonce = "__BATON_NONCE_${System.currentTimeMillis()}__"
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("baton_nonce", nonce))
+
+            val clicked = copyBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            RelayStore.log("Clicked Copy btn (ok=$clicked, desc=${copyBtn.contentDescription}, id=${copyBtn.viewIdResourceName?.substringAfterLast('/')})")
+
+            mainHandler.postDelayed({
+                readClipboardViaHop { clipText ->
+                    if (!clipText.isNullOrBlank() && clipText != nonce) {
+                        onDone(clipText, "Copy+ClipHop")
+                    } else {
+                        RelayStore.log("Copy+ClipHop returned nonce/empty; falling back to node read")
+                        val fallback = extractBottomMessageText(rootInActiveWindow ?: root)
+                        onDone(fallback, "NodeFallback")
+                    }
+                }
+            }, 300)
+        } else {
+            RelayStore.log("No Copy button found in ${src.displayName}; reading bottom text node")
+            val text = extractBottomMessageText(root)
+            onDone(text, "NodeDirect")
         }
     }
 
-    private fun testClipboardHop() {
-        RelayStore.pendingClipboardCallback = { text ->
-            mainHandler.post {
-                if (text != null) {
-                    val preview = text.replace("\n", " ").take(60)
-                    RelayStore.log("CLIP_HOP PASS (${text.length} chars): \"$preview\"")
-                    updatePillStatus("CLIP OK: ${text.length} chars")
-                } else {
-                    RelayStore.log("CLIP_HOP FAIL: clipboard returned null/empty")
-                    updatePillStatus("CLIP FAIL (empty/blocked)")
+    private fun findBottomMessageCopyButton(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        data class Cand(val node: AccessibilityNodeInfo, val bottomY: Int, val isMessageLevel: Boolean)
+        val cands = mutableListOf<Cand>()
+
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 45) return
+            if (node.isVisibleToUser && node.isClickable) {
+                val id = node.viewIdResourceName?.substringAfterLast('/')?.lowercase() ?: ""
+                val desc = node.contentDescription?.toString()?.lowercase() ?: ""
+                val txt = node.text?.toString()?.lowercase() ?: ""
+                val isCopy = "copy" in desc || "copy" in txt || "copy" in id
+                if (isCopy) {
+                    val isCodeCopy = "code" in desc || "code" in txt || "code" in id
+                    val isMsgAction = !isCodeCopy && ("message" in desc || "response" in desc || "content_actions" in id || desc == "copy")
+                    val r = Rect()
+                    node.getBoundsInScreen(r)
+                    cands.add(Cand(node, r.bottom, isMsgAction))
                 }
             }
+            for (i in 0 until node.childCount) walk(node.getChild(i), depth + 1)
+        }
+        walk(root, 0)
+
+        val msgCands = cands.filter { it.isMessageLevel }
+        val pool = if (msgCands.isNotEmpty()) msgCands else cands
+        return pool.maxByOrNull { it.bottomY }?.node
+    }
+
+    private fun extractBottomMessageText(root: AccessibilityNodeInfo): String? {
+        data class TxtCand(val text: String, val bottomY: Int)
+        val cands = mutableListOf<TxtCand>()
+
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 45) return
+            if (node.isVisibleToUser && !node.isEditable) {
+                val t = node.text?.toString()?.trim() ?: ""
+                if (t.length >= 12) {
+                    val r = Rect()
+                    node.getBoundsInScreen(r)
+                    cands.add(TxtCand(t, r.bottom))
+                }
+            }
+            for (i in 0 until node.childCount) walk(node.getChild(i), depth + 1)
+        }
+        walk(root, 0)
+
+        // Prefer bottom-most text containing [[TO_PEER]], otherwise bottom-most substantial block
+        val envCand = cands.filter { it.text.contains("[[TO_PEER]]") }.maxByOrNull { it.bottomY }
+        if (envCand != null) return envCand.text
+        return cands.maxByOrNull { it.bottomY }?.text
+    }
+
+    private fun readClipboardViaHop(onResult: (String?) -> Unit) {
+        RelayStore.pendingClipboardCallback = { text ->
+            mainHandler.post { onResult(text) }
         }
         try {
             val intent = Intent(this, ClipboardHopActivity::class.java).apply {
@@ -258,9 +403,146 @@ class BatonAccessibilityService : AccessibilityService() {
             startActivity(intent)
         } catch (e: Exception) {
             RelayStore.pendingClipboardCallback = null
-            RelayStore.log("CLIP_HOP LAUNCH FAIL: ${e.message}")
-            updatePillStatus("CLIP launch failed")
+            RelayStore.log("ClipboardHop launch error: ${e.message}")
+            onResult(null)
         }
+    }
+
+    private fun deliverToApp(
+        dst: AppProfile,
+        text: String,
+        autoClickSend: Boolean,
+        turnId: Int,
+        usedEnvelope: Boolean,
+        holdReason: String?
+    ) {
+        updateStatus("Switching -> ${dst.displayName}...")
+        if (!launchProfile(dst)) {
+            finishBusy("Cannot open ${dst.displayName}")
+            return
+        }
+
+        // Wait for destination app to come to foreground, then expand input & fill
+        mainHandler.postDelayed({
+            val root1 = rootInActiveWindow
+            val input1 = root1?.let { findEditableNode(it) }
+            if (input1 == null) {
+                RelayStore.log("DELIVER FAIL: No editable input in ${dst.displayName}")
+                finishBusy("No input box in ${dst.displayName}")
+                return@postDelayed
+            }
+
+            // Step A: Click input to expand collapsed composers (Gemini)
+            input1.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            input1.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+
+            mainHandler.postDelayed({
+                val root2 = rootInActiveWindow ?: root1
+                val freshInput = findEditableNode(root2) ?: input1
+                val args = Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+                }
+                var filled = freshInput.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                if (!filled) {
+                    // Fallback: Clipboard + ACTION_PASTE
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("baton_payload", text))
+                    filled = freshInput.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                    RelayStore.log("SET_TEXT returned false; ACTION_PASTE fallback=$filled")
+                }
+                if (!filled) {
+                    RelayStore.log("DELIVER FAIL: Could not inject text in ${dst.displayName}")
+                    finishBusy("Paste failed in ${dst.displayName}")
+                    return@postDelayed
+                }
+
+                if (!autoClickSend) {
+                    finishBusy("HOLD ($holdReason) — Tap Send manually")
+                    return@postDelayed
+                }
+
+                // Step B: Poll every 120ms up to 2.4s for Send button (replaces Mic in Gemini)
+                pollAndClickSend(dst, turnId, usedEnvelope, attempt = 0)
+            }, 300)
+        }, 700)
+    }
+
+    private fun pollAndClickSend(dst: AppProfile, turnId: Int, usedEnvelope: Boolean, attempt: Int) {
+        val root = rootInActiveWindow
+        val input = root?.let { findEditableNode(it) }
+        val sendBtn = if (root != null) findSendButton(root, input) else null
+
+        if (sendBtn != null) {
+            val clicked = sendBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            val envTag = if (usedEnvelope) "envelope" else "full"
+            RelayStore.log("DELIVER PASS #$turnId -> ${dst.displayName} (sendClick=$clicked, $envTag, poll=${attempt + 1})")
+            finishBusy("Sent #$turnId -> ${dst.displayName}")
+            return
+        }
+
+        if (attempt >= 18) {
+            RelayStore.log("DELIVER PARTIAL #$turnId -> ${dst.displayName}: Pasted OK, Send button not found (tap Send)")
+            finishBusy("Pasted in ${dst.displayName} (tap Send)")
+            return
+        }
+
+        mainHandler.postDelayed({
+            pollAndClickSend(dst, turnId, usedEnvelope, attempt + 1)
+        }, 120)
+    }
+
+    private fun findEditableNode(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        var found: AccessibilityNodeInfo? = null
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 45 || found != null) return
+            if (node.isEditable && node.isVisibleToUser) {
+                found = node
+                return
+            }
+            for (i in 0 until node.childCount) walk(node.getChild(i), depth + 1)
+        }
+        walk(root, 0)
+        return found
+    }
+
+    private fun findSendButton(root: AccessibilityNodeInfo, inputNode: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        val inputRect = Rect()
+        inputNode?.getBoundsInScreen(inputRect)
+
+        var explicitSend: AccessibilityNodeInfo? = null
+        var nearRightBtn: AccessibilityNodeInfo? = null
+
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 45 || explicitSend != null) return
+            if (node.isVisibleToUser && node.isClickable && !node.isEditable) {
+                val id = node.viewIdResourceName?.substringAfterLast('/')?.lowercase() ?: ""
+                val desc = node.contentDescription?.toString()?.lowercase() ?: ""
+                val txt = node.text?.toString()?.lowercase() ?: ""
+
+                if ("send" in desc || "send" in id || "send" in txt || "submit" in desc || "submit" in id) {
+                    explicitSend = node
+                    return
+                }
+
+                if (inputNode != null) {
+                    val r = Rect()
+                    node.getBoundsInScreen(r)
+                    val sameRow = abs(r.centerY() - inputRect.centerY()) < dp(56)
+                    val toRight = r.left >= inputRect.centerX()
+                    if (sameRow && toRight && r.width() in dp(20)..dp(88)) {
+                        nearRightBtn = node
+                    }
+                }
+            }
+            for (i in 0 until node.childCount) walk(node.getChild(i), depth + 1)
+        }
+        walk(root, 0)
+        return explicitSend ?: nearRightBtn
+    }
+
+    private fun finishBusy(msg: String) {
+        busy = false
+        updateStatus(msg)
     }
 
     private fun openMainApp() {

@@ -42,17 +42,17 @@ class MainActivity : AppCompatActivity() {
         }
 
         val title = TextView(this).apply {
-            text = "Baton — Phase 2.1 (Step 1)"
+            text = "Baton — Relay (Step 2)"
             textSize = 20f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#F5A623"))
         }
 
         val sub = TextView(this).apply {
-            text = "v$verName • Direct Switch & Clipboard Hop Test"
+            text = "v$verName • Full-Screen Copy + Switch + Turn ID"
             textSize = 12f
             setTextColor(Color.parseColor("#9CA3AF"))
-            setPadding(0, dp(2), 0, dp(12))
+            setPadding(0, dp(2), 0, dp(10))
         }
 
         statusBanner = TextView(this).apply {
@@ -66,12 +66,12 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(10), 0, dp(6))
         }
-        btnAppA = makeButton("App A: Gemini", "#1F2937", "#F5A623") {
+        btnAppA = makeButton("A (Arch): Gemini", "#1F2937", "#F5A623") {
             val next = AppProfiles.cycleAppA(applicationContext)
             RelayStore.log("Selected App A = ${next.displayName}")
             refreshUi()
         }
-        btnAppB = makeButton("App B: Muse", "#1F2937", "#60A5FA") {
+        btnAppB = makeButton("B (Build): Muse", "#1F2937", "#60A5FA") {
             val next = AppProfiles.cycleAppB(applicationContext)
             RelayStore.log("Selected App B = ${next.displayName}")
             refreshUi()
@@ -79,35 +79,41 @@ class MainActivity : AppCompatActivity() {
         pickRow.addView(btnAppA, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
         pickRow.addView(btnAppB, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-        // Settings & Pill
-        val row1 = LinearLayout(this).apply {
+        // Peer Contract Copy Row
+        val contractRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, 0, 0, dp(6))
         }
-        val btnSettings = makeButton("Accessibility", "#F5A623", "#0E1117") {
+        val btnContractA = makeButton("Copy Rule A (Arch)", "#1F2937", "#34D399") {
+            copyToClipboard("Baton Contract A", EnvelopeParser.buildPeerContract(true), "Architect contract copied!")
+        }
+        val btnContractB = makeButton("Copy Rule B (Build)", "#1F2937", "#34D399") {
+            copyToClipboard("Baton Contract B", EnvelopeParser.buildPeerContract(false), "Builder contract copied!")
+        }
+        contractRow.addView(btnContractA, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+        contractRow.addView(btnContractB, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        // Settings / Pill / Log / Clear Row
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, dp(10))
+        }
+        val btnSettings = makeButton("Access", "#F5A623", "#0E1117") {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
-        btnTogglePill = makeButton("Hide Pill", "#1F2937", "#F3F4F6") {
+        btnTogglePill = makeButton("Hide", "#1F2937", "#F3F4F6") {
             RelayStore.toggleOverlay()
         }
-        row1.addView(btnSettings, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
-        row1.addView(btnTogglePill, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f))
-
-        // Copy Log & Clear
-        val row2 = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 0, 0, dp(12))
+        val btnCopyLog = makeButton("Copy Log", "#1F2937", "#F5A623") {
+            copyToClipboard("Baton Step 2 Log", RelayStore.buildLogReport(), "Log copied!")
         }
-        val btnCopyLog = makeButton("Copy Log", "#1F2937", "#34D399") {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("Baton Step 1 Log", RelayStore.buildLogReport()))
-            Toast.makeText(this, "Log copied!", Toast.LENGTH_SHORT).show()
-        }
-        val btnClear = makeButton("Clear", "#1F2937", "#EF4444") {
+        val btnClear = makeButton("Reset", "#1F2937", "#EF4444") {
             RelayStore.clearLogs()
         }
-        row2.addView(btnCopyLog, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
-        row2.addView(btnClear, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.5f))
+        actionRow.addView(btnSettings, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
+        actionRow.addView(btnTogglePill, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f).apply { marginEnd = dp(4) })
+        actionRow.addView(btnCopyLog, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
+        actionRow.addView(btnClear, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f))
 
         val scroll = ScrollView(this).apply {
             background = GradientDrawable().apply {
@@ -129,18 +135,24 @@ class MainActivity : AppCompatActivity() {
         root.addView(sub)
         root.addView(statusBanner)
         root.addView(pickRow)
-        root.addView(row1)
-        root.addView(row2)
+        root.addView(contractRow)
+        root.addView(actionRow)
         root.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
         setContentView(root)
+    }
+
+    private fun copyToClipboard(label: String, text: String, toast: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText(label, text))
+        Toast.makeText(this, toast, Toast.LENGTH_SHORT).show()
     }
 
     private fun makeButton(label: String, bgHex: String, fgHex: String, onClick: () -> Unit): Button {
         return Button(this).apply {
             text = label
             isAllCaps = false
-            textSize = 12f
+            textSize = 11f
             gravity = Gravity.CENTER
             setTextColor(Color.parseColor(fgHex))
             background = GradientDrawable().apply {
@@ -158,25 +170,25 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
-        RelayStore.removeListener(storeListener)
         super.onPause()
+        RelayStore.removeListener(storeListener)
     }
 
     private fun refreshUi() {
         val active = RelayStore.isServiceConnected
         statusBanner.text = if (active) {
-            "● Service ACTIVE — ${RelayStore.lastStatus}"
+            "● ACTIVE — ${RelayStore.lastStatus}"
         } else {
-            "○ Service OFF — Enable Baton in Accessibility"
+            "○ OFF — Enable Baton in Accessibility"
         }
         statusBanner.setTextColor(Color.parseColor(if (active) "#34D399" else "#F87171"))
         statusBanner.background = GradientDrawable().apply {
             setColor(Color.parseColor(if (active) "#0D281E" else "#2A1215"))
             cornerRadius = dp(10).toFloat()
         }
-        btnAppA.text = "App A: ${AppProfiles.getAppA().displayName}"
-        btnAppB.text = "App B: ${AppProfiles.getAppB().displayName}"
-        btnTogglePill.text = if (RelayStore.overlayVisible) "Hide Pill" else "Show Pill"
+        btnAppA.text = "A (Arch): ${AppProfiles.getAppA().displayName}"
+        btnAppB.text = "B (Build): ${AppProfiles.getAppB().displayName}"
+        btnTogglePill.text = if (RelayStore.overlayVisible) "Hide" else "Show"
         logText.text = RelayStore.buildLogReport()
     }
 }

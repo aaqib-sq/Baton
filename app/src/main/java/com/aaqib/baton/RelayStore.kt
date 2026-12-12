@@ -8,15 +8,30 @@ import java.util.concurrent.CopyOnWriteArrayList
 object RelayStore {
     @Volatile var isServiceConnected: Boolean = false
     @Volatile var overlayVisible: Boolean = true
-    @Volatile var lastStatus: String = "Phase 2.1 Step 1 Ready"
+    @Volatile var turnCounter: Int = 0
+    @Volatile var maxTurns: Int = 5
+    @Volatile var lastStatus: String = "Phase 2.1 Step 2 Ready"
 
     @Volatile var pendingClipboardCallback: ((String?) -> Unit)? = null
 
+    private val recentHashes = ArrayDeque<Int>(24)
     private val logs = ArrayList<String>()
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
     var onOverlayVisibilityChanged: ((Boolean) -> Unit)? = null
 
     fun nowTime(): String = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+
+    @Synchronized
+    fun isDuplicate(text: String): Boolean = recentHashes.contains(text.hashCode())
+
+    @Synchronized
+    fun rememberSent(text: String) {
+        val h = text.hashCode()
+        if (!recentHashes.contains(h)) {
+            if (recentHashes.size >= 20) recentHashes.removeFirst()
+            recentHashes.addLast(h)
+        }
+    }
 
     @Synchronized
     fun log(msg: String) {
@@ -30,26 +45,27 @@ object RelayStore {
     @Synchronized
     fun clearLogs() {
         logs.clear()
-        lastStatus = "Logs cleared"
+        recentHashes.clear()
+        turnCounter = 0
+        lastStatus = "Session & logs reset"
         notifyListeners()
     }
 
     @Synchronized
     fun buildLogReport(): String {
         val sb = StringBuilder()
-        sb.appendLine("=== BATON PHASE 2.1 STEP 1 ===")
-        sb.appendLine("App A: ${AppProfiles.getAppA().displayName} (${AppProfiles.getAppA().packageName})")
-        sb.appendLine("  Learned Activity: ${AppProfiles.getAppA().launchActivity ?: "(open app once to capture)"}")
-        sb.appendLine("App B: ${AppProfiles.getAppB().displayName} (${AppProfiles.getAppB().packageName})")
-        sb.appendLine("  Learned Activity: ${AppProfiles.getAppB().launchActivity ?: "(open app once to capture)"}")
+        sb.appendLine("=== BATON PHASE 2.1 STEP 2 ===")
+        sb.appendLine("App A (ARCHITECT): ${AppProfiles.getAppA().displayName} [${AppProfiles.getAppA().launchPackage}]")
+        sb.appendLine("App B (BUILDER):   ${AppProfiles.getAppB().displayName} [${AppProfiles.getAppB().launchPackage}]")
+        sb.appendLine("Turns: $turnCounter / $maxTurns")
         sb.appendLine()
         if (logs.isEmpty()) {
-            sb.appendLine("Test Steps:")
-            sb.appendLine("1. Pick App A & App B above (e.g. Gemini + Muse).")
-            sb.appendLine("2. Open Gemini once so Baton captures its real Activity class.")
-            sb.appendLine("3. On the floating pill, tap GO A, then GO B to verify direct app switching.")
-            sb.appendLine("4. Copy any text in an app, then tap CLIP on the pill to verify ClipboardHopActivity.")
-            sb.appendLine("5. Tap APP -> Copy Log and send it back.")
+            sb.appendLine("How to test Step 2:")
+            sb.appendLine("1. Pick App A (Gemini) & App B (Muse).")
+            sb.appendLine("2. Open Gemini chat with any reply visible.")
+            sb.appendLine("3. Tap A->B on the pill (copies reply, switches to Muse, pastes & sends).")
+            sb.appendLine("4. After Muse replies, tap B->A (switches to Gemini, expands input, pastes & clicks Send).")
+            sb.appendLine("5. Tap APP -> Copy Log and share.")
         } else {
             logs.forEach { sb.appendLine(it) }
         }

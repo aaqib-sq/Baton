@@ -6,6 +6,7 @@ data class AppProfile(
     val key: String,
     val displayName: String,
     val packageName: String,
+    val launchPackage: String = packageName,
     var launchActivity: String? = null
 )
 
@@ -16,11 +17,12 @@ object AppProfiles {
     private const val PREFIX_ACT = "learned_act_"
 
     val all: List<AppProfile> = listOf(
-        AppProfile("gemini", "Gemini", "com.google.android.googlequicksearchbox"),
-        AppProfile("muse", "Muse", "com.facebook.aura"),
-        AppProfile("claude", "Claude", "com.anthropic.claude"),
-        AppProfile("sarvam", "Sarvam", "ai.sarvam.indus"),
-        AppProfile("meta_ai", "Meta AI", "com.facebook.stella")
+        // Gemini UI runs inside googlequicksearchbox, but launching com.google.android.apps.bard opens Gemini directly instead of Google Search
+        AppProfile("gemini", "Gemini", "com.google.android.googlequicksearchbox", "com.google.android.apps.bard"),
+        AppProfile("muse", "Muse", "com.facebook.aura", "com.facebook.aura"),
+        AppProfile("claude", "Claude", "com.anthropic.claude", "com.anthropic.claude"),
+        AppProfile("sarvam", "Sarvam", "ai.sarvam.indus", "ai.sarvam.indus"),
+        AppProfile("meta_ai", "Meta AI", "com.facebook.stella", "com.facebook.stella")
     )
 
     @Volatile var appAKey: String = "gemini"
@@ -58,7 +60,7 @@ object AppProfiles {
 
     fun recordLearnedActivity(context: Context, packageName: String, className: String): Boolean {
         val profile = all.firstOrNull { it.packageName == packageName } ?: return false
-        // Ignore system dialogs, popups, or non-activity views
+        if (profile.key == "gemini") return false // Always launch Gemini via com.google.android.apps.bard
         if (className.startsWith("android.") || className.startsWith("androidx.")) return false
         if (profile.launchActivity == className) return false
         profile.launchActivity = className
