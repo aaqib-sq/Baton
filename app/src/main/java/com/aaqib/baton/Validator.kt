@@ -107,6 +107,10 @@ object Validator {
             val askBody = lines.subList(askOpen + 1, askClose).joinToString("\n").trim()
             return ValidationResult.AskUser(askBody)
         }
+        if (askOpen >= 0 && askClose < 0 && lines.none { it.trim() == OPEN_PEER }) {
+            val askBody = lines.subList(askOpen + 1, lines.size).joinToString("\n").trim()
+            return ValidationResult.AskUser(askBody)
+        }
 
         // 3. Envelope: scan marker lines outside triple-backtick code fences
         val openIndices = mutableListOf<Int>()

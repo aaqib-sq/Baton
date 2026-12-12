@@ -761,13 +761,15 @@ class BatonAccessibilityService : AccessibilityService() {
         val isOwnPrompt = sample != null && (sample.startsWith("[BATON #") || sample.startsWith("FORMAT ERROR:"))
 
         val hasClosingMarker = sample != null && hasClosingMarkerAtEnd(sample)
-        if (root != null && !hasClosingMarker && poll % 2 == 1) {
-            // Auto-scroll down so off-screen replies / Copy button / closing markers come into view
-            if (scrollChatToBottom(root)) {
+        var scrolledNow = false
+        if (root != null && !hasClosingMarker) {
+            // Smart multi-step auto-scroll until closing marker or bottom is reached
+            if (scrollChatToBottom(root, maxSteps = 2)) {
+                scrolledNow = true
                 RelayStore.log("AUTO SCROLL down in ${activePeer.displayName} (poll=${poll + 1})")
             }
         }
-        val readyCandidate = !sample.isNullOrBlank() && !isOwnPrompt && (hasClosingMarker || sample.length >= 30)
+        val readyCandidate = !scrolledNow && !sample.isNullOrBlank() && !isOwnPrompt && (hasClosingMarker || sample.length >= 30)
 
         if (readyCandidate && sample != null) {
             val newStable = if (sample == lastSample) stableCount + 1 else 1
@@ -795,24 +797,31 @@ class BatonAccessibilityService : AccessibilityService() {
         }, GEN_POLL_INTERVAL_MS)
     }
 
-    private fun scrollChatToBottom(root: AccessibilityNodeInfo): Boolean {
-        var bestNode: AccessibilityNodeInfo? = null
-        var bestArea = 0
+    private fun scrollChatToBottom(root: AccessibilityNodeInfo, maxSteps: Int = 3): Boolean {
+        val candidates = mutableListOf<Pair<Int, AccessibilityNodeInfo>>()
         fun walk(node: AccessibilityNodeInfo?, depth: Int) {
             if (node == null || depth > 35) return
             if (node.isVisibleToUser && node.isScrollable && !node.isEditable) {
                 val r = Rect()
                 node.getBoundsInScreen(r)
-                val area = r.width() * r.height()
-                if (area > bestArea) {
-                    bestArea = area
-                    bestNode = node
-                }
+                candidates.add((r.width() * r.height()) to node)
             }
             for (i in 0 until node.childCount) walk(node.getChild(i), depth + 1)
         }
         walk(root, 0)
-        return bestNode?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) == true
+        candidates.sortByDescending { it.first }
+        for ((_, node) in candidates) {
+            var moved = false
+            for (step in 0 until maxSteps) {
+                if (node.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
+                    moved = true
+                } else {
+                    break
+                }
+            }
+            if (moved) return true
+        }
+        return false
     }
 
     private fun isStopGeneratingVisible(root: AccessibilityNodeInfo): Boolean {
@@ -842,6 +851,9 @@ class BatonAccessibilityService : AccessibilityService() {
             return
         }
 
+        if (isAuto) {
+            scrollChatToBottom(root, maxSteps = 2)
+        }
         val anchorY = findHeaderAnchorBottomY(root, expectedTurnId)
         if (anchorY != null) {
             RelayStore.transition(applicationContext, BatonState.ANCHORED, "#$expectedTurnId")
