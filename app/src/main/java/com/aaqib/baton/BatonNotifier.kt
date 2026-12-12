@@ -8,16 +8,20 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
-import android.media.RingtoneManager
+import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 
 object BatonNotifier {
     const val CHANNEL_FG = "baton_fg"
-    const val CHANNEL_ALERTS = "baton_alerts"
+    const val CHANNEL_ALERTS = "baton_alerts_voice_v2"
     const val FG_NOTIF_ID = 1001
     private const val ALERT_NOTIF_ID = 1002
+
+    private fun alertSoundUri(context: Context): Uri {
+        return Uri.parse("android.resource://${context.packageName}/${R.raw.baton_stop_alert}")
+    }
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -33,19 +37,19 @@ object BatonNotifier {
         }
         nm.createNotificationChannel(fgChannel)
 
-        val alertSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
         val audioAttrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
         val alertChannel = NotificationChannel(
             CHANNEL_ALERTS,
-            "Baton Alerts & Stops",
+            "Baton Voice Alerts & Stops",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "High-priority alerts when Baton stops, holds, or needs your attention"
+            description = "Spoken Hindi alert when Baton stops, holds, or needs your attention"
             enableVibration(true)
             vibrationPattern = longArrayOf(0, 220, 120, 220)
-            setSound(alertSound, audioAttrs)
+            setSound(alertSoundUri(context), audioAttrs)
         }
         nm.createNotificationChannel(alertChannel)
     }
@@ -73,7 +77,8 @@ object BatonNotifier {
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setSound(alertSoundUri(context))
+            .setVibrate(longArrayOf(0, 220, 120, 220))
             .setAutoCancel(true)
             .setContentIntent(openPi)
             .build()

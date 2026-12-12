@@ -701,6 +701,7 @@ class BatonAccessibilityService : AccessibilityService() {
         val root = rootInActiveWindow
         val generating = root != null && isStopGeneratingVisible(root)
         if (generating) {
+            if (poll % 2 == 1) scrollChatToBottom(root!!)
             updateStatus("${activePeer.displayName} typing... (${poll + 1})")
             mainHandler.postDelayed({
                 pollPeerCompletion(activePeer, nextTarget, fromRole, toRole, turnId, session, poll + 1, null, 0)
@@ -713,6 +714,12 @@ class BatonAccessibilityService : AccessibilityService() {
         val isOwnPrompt = sample != null && (sample.startsWith("[BATON #") || sample.startsWith("FORMAT ERROR:"))
 
         val hasClosingMarker = sample != null && hasClosingMarkerAtEnd(sample)
+        if (root != null && !hasClosingMarker && poll % 2 == 1) {
+            // Auto-scroll down so off-screen replies / Copy button / closing markers come into view
+            if (scrollChatToBottom(root)) {
+                RelayStore.log("AUTO SCROLL down in ${activePeer.displayName} (poll=${poll + 1})")
+            }
+        }
         val readyCandidate = !sample.isNullOrBlank() && !isOwnPrompt && (hasClosingMarker || sample.length >= 30)
 
         if (readyCandidate && sample != null) {
@@ -739,6 +746,26 @@ class BatonAccessibilityService : AccessibilityService() {
         mainHandler.postDelayed({
             pollPeerCompletion(activePeer, nextTarget, fromRole, toRole, turnId, session, poll + 1, lastSample, 0)
         }, GEN_POLL_INTERVAL_MS)
+    }
+
+    private fun scrollChatToBottom(root: AccessibilityNodeInfo): Boolean {
+        var bestNode: AccessibilityNodeInfo? = null
+        var bestArea = 0
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 35) return
+            if (node.isVisibleToUser && node.isScrollable && !node.isEditable) {
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                val area = r.width() * r.height()
+                if (area > bestArea) {
+                    bestArea = area
+                    bestNode = node
+                }
+            }
+            for (i in 0 until node.childCount) walk(node.getChild(i), depth + 1)
+        }
+        walk(root, 0)
+        return bestNode?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) == true
     }
 
     private fun isStopGeneratingVisible(root: AccessibilityNodeInfo): Boolean {
