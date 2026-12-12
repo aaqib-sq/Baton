@@ -358,9 +358,9 @@ class BatonAccessibilityService : AccessibilityService() {
         return false
     }
 
-    private fun findHeaderAnchorBottomY(root: AccessibilityNodeInfo, turnId: Int): Int? {
-        if (turnId <= 0) return null
-        val prefix = "[BATON #$turnId"
+    private fun findHeaderAnchorBottomY(root: AccessibilityNodeInfo, turnId: Int, customPrefix: String? = null): Int? {
+        if (turnId <= 0 && customPrefix == null) return null
+        val prefix = customPrefix ?: "[BATON #$turnId"
         val inputNode = findEditableNode(root)
         val inputRect = Rect()
         val hasInput = if (inputNode != null) {
@@ -964,6 +964,22 @@ class BatonAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun waitForForegroundWindow(expected: AppProfile, attempt: Int, onReady: (Boolean) -> Unit) {
+        val actualPkg = rootInActiveWindow?.packageName?.toString()
+        if (actualPkg == expected.packageName || actualPkg == expected.launchPackage) {
+            onReady(true)
+            return
+        }
+        if (attempt >= 10) { // ~2.5s max wait for app switch transition
+            RelayStore.log("FOREIGN_WINDOW at deliver: expected=${expected.packageName}, got=${actualPkg ?: "null"}")
+            onReady(false)
+            return
+        }
+        mainHandler.postDelayed({
+            waitForForegroundWindow(expected, attempt + 1, onReady)
+        }, 250L)
+    }
+
     private fun deliverToApp(
         dst: AppProfile,
         text: String,
@@ -978,23 +994,24 @@ class BatonAccessibilityService : AccessibilityService() {
             return
         }
 
-        mainHandler.postDelayed({
-            if (!checkForeignWindow(dst, "deliver")) {
+        waitForForegroundWindow(dst, attempt = 0) { ready ->
+            if (!ready) {
                 onDelivered(false, false)
-                return@postDelayed
+                return@waitForForegroundWindow
             }
+            val verifyPrefix = if (text.startsWith("FORMAT ERROR:")) "FORMAT ERROR:" else "[BATON #$turnId"
             val root1 = rootInActiveWindow
-            if (root1 != null && findHeaderAnchorBottomY(root1, turnId) != null) {
+            if (!text.startsWith("FORMAT ERROR:") && root1 != null && findHeaderAnchorBottomY(root1, turnId) != null) {
                 RelayStore.log("DOUBLE-SEND GUARD: [BATON #$turnId already visible in ${dst.displayName}; skipping re-send")
                 onDelivered(true, true)
-                return@postDelayed
+                return@waitForForegroundWindow
             }
 
             val input1 = root1?.let { findEditableNode(it) }
             if (input1 == null) {
                 RelayStore.log("DELIVER FAIL: No editable input in ${dst.displayName}")
                 onDelivered(false, false)
-                return@postDelayed
+                return@waitForForegroundWindow
             }
 
             input1.performAction(AccessibilityNodeInfo.ACTION_CLICK)
@@ -1024,20 +1041,21 @@ class BatonAccessibilityService : AccessibilityService() {
                     return@postDelayed
                 }
 
-                pollAndClickSend(dst, turnId, usedEnvelope, attempt = 0, onDelivered = onDelivered)
+                pollAndClickSend(dst, turnId, usedEnvelope, verifyPrefix, attempt = 0, onDelivered = onDelivered)
             }, 350)
-        }, 750)
+        }
     }
 
     private fun pollAndClickSend(
         dst: AppProfile,
         turnId: Int,
         usedEnvelope: Boolean,
+        verifyPrefix: String,
         attempt: Int,
         onDelivered: (Boolean, Boolean) -> Unit
     ) {
         val root = rootInActiveWindow
-        if (attempt > 0 && root != null && findHeaderAnchorBottomY(root, turnId) != null) {
+        if (attempt > 0 && !verifyPrefix.startsWith("FORMAT ERROR:") && root != null && findHeaderAnchorBottomY(root, turnId) != null) {
             RelayStore.log("DOUBLE-SEND GUARD: [BATON #$turnId appeared during send poll; treating as verified")
             onDelivered(true, true)
             return
@@ -1061,7 +1079,7 @@ class BatonAccessibilityService : AccessibilityService() {
                 val envTag = if (usedEnvelope) "envelope" else "full"
                 RelayStore.log("DELIVER PASS #$turnId -> ${dst.displayName} (ok=true, $envTag, poll=${attempt + 1}, desc=$desc, id=$id)")
                 RelayStore.transition(applicationContext, BatonState.SENT, "#$turnId")
-                verifySendBubble(dst, turnId, attempt = 0, onDelivered = onDelivered)
+                verifySendBubble(dst, turnId, verifyPrefix, attempt = 0, onDelivered = onDelivered)
                 return
             } else {
                 RelayStore.log("Send click returned false on poll=${attempt + 1} (desc=$desc, id=$id); retrying...")
@@ -1075,29 +1093,30 @@ class BatonAccessibilityService : AccessibilityService() {
         }
 
         mainHandler.postDelayed({
-            pollAndClickSend(dst, turnId, usedEnvelope, attempt + 1, onDelivered)
+            pollAndClickSend(dst, turnId, usedEnvelope, verifyPrefix, attempt + 1, onDelivered)
         }, 120)
     }
 
     private fun verifySendBubble(
         dst: AppProfile,
         turnId: Int,
+        verifyPrefix: String,
         attempt: Int,
         onDelivered: (Boolean, Boolean) -> Unit
     ) {
         val root = rootInActiveWindow
-        if (root != null && findHeaderAnchorBottomY(root, turnId) != null) {
-            RelayStore.log("SEND VERIFIED: [BATON #$turnId bubble visible in ${dst.displayName} (poll=${attempt + 1})")
+        if (root != null && findHeaderAnchorBottomY(root, turnId, verifyPrefix) != null) {
+            RelayStore.log("SEND VERIFIED: $verifyPrefix bubble visible in ${dst.displayName} (poll=${attempt + 1})")
             onDelivered(true, true)
             return
         }
         if (attempt >= SEND_VERIFY_MAX_POLLS) {
-            RelayStore.log("SEND_NOT_VERIFIED: [BATON #$turnId not seen within ~3s in ${dst.displayName}")
+            RelayStore.log("SEND_NOT_VERIFIED: $verifyPrefix not seen within ~3s in ${dst.displayName}")
             onDelivered(true, false)
             return
         }
         mainHandler.postDelayed({
-            verifySendBubble(dst, turnId, attempt + 1, onDelivered)
+            verifySendBubble(dst, turnId, verifyPrefix, attempt + 1, onDelivered)
         }, SEND_VERIFY_POLL_MS)
     }
 
