@@ -6,7 +6,8 @@ data class ParsedReply(
     val echoedTurnId: Int?,
     val isDone: Boolean,
     val isAskUser: Boolean,
-    val holdReason: String?
+    val holdReason: String?,
+    val errorBannerReason: String?
 )
 
 object EnvelopeParser {
@@ -24,6 +25,15 @@ object EnvelopeParser {
         "password" to "password mention"
     )
 
+    private val ERROR_BANNER_PATTERNS = listOf(
+        "something went wrong" to "app error banner",
+        "too many requests" to "rate limit",
+        "rate limit" to "rate limit",
+        "try again later" to "temporary failure",
+        "unable to reach" to "network error",
+        "connection lost" to "network error"
+    )
+
     fun parse(rawText: String): ParsedReply {
         val trimmed = rawText.trim()
         val lines = trimmed.lines().map { it.trim() }.filter { it.isNotEmpty() }
@@ -31,7 +41,7 @@ object EnvelopeParser {
 
         // [[DONE]] only counts when alone on the last non-empty line
         if (lastLine == "[[DONE]]") {
-            return ParsedReply("", true, null, isDone = true, isAskUser = false, holdReason = null)
+            return ParsedReply("", true, null, isDone = true, isAskUser = false, holdReason = null, errorBannerReason = null)
         }
 
         // [[ASK_USER]] ... [[/ASK_USER]]
@@ -39,7 +49,7 @@ object EnvelopeParser {
         val askClose = trimmed.lastIndexOf(CLOSE_ASK)
         if (askOpen >= 0 && askClose > askOpen) {
             val askBody = trimmed.substring(askOpen + OPEN_ASK.length, askClose).trim()
-            return ParsedReply(askBody, true, null, isDone = false, isAskUser = true, holdReason = null)
+            return ParsedReply(askBody, true, null, isDone = false, isAskUser = true, holdReason = null, errorBannerReason = null)
         }
 
         // [[TO_PEER]] ... [[/TO_PEER]] (first open, last close so nested code fences stay intact)
@@ -61,6 +71,9 @@ object EnvelopeParser {
 
         val lower = payload.lowercase()
         val hold = HOLD_PATTERNS.firstOrNull { lower.contains(it.first) }?.second
+        val errBanner = if (!usedEnv && payload.length < 300) {
+            ERROR_BANNER_PATTERNS.firstOrNull { lower.contains(it.first) }?.second
+        } else null
 
         return ParsedReply(
             payload = payload,
@@ -68,7 +81,8 @@ object EnvelopeParser {
             echoedTurnId = echoedId,
             isDone = false,
             isAskUser = false,
-            holdReason = hold
+            holdReason = hold,
+            errorBannerReason = errBanner
         )
     }
 
@@ -79,6 +93,10 @@ object EnvelopeParser {
             appendLine("---")
             append("Reply with exactly one: [[TO_PEER]] (line 1: \"RE: $turnId\", line 2: \"TYPE: SPEC|PATCH|RESULT|ERROR|REVIEW|QUESTION\") | [[DONE]] | [[ASK_USER]]. Deltas only. No thanks. Label VERIFIED/UNVERIFIED.")
         }
+    }
+
+    fun buildRepairPrompt(expectedTurnId: Int): String {
+        return "FORMAT ERROR: resend your last message inside [[TO_PEER]] and [[/TO_PEER]] on their own lines, starting with line 1 \"RE: $expectedTurnId\" and line 2 \"TYPE: SPEC|PATCH|RESULT|ERROR|REVIEW|QUESTION\". No new content."
     }
 
     fun buildPeerContract(isArchitect: Boolean): String {

@@ -29,17 +29,21 @@ class BatonAccessibilityService : AccessibilityService() {
     private var windowManager: WindowManager? = null
     private var overlayView: LinearLayout? = null
     private var statusText: TextView? = null
+    private var btnAuto: TextView? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var busy = false
+    private var autoSessionToken = 0
 
     companion object {
-        // Never click these buttons when hunting for Send
         private val BLOCKED_SEND_KEYWORDS = listOf(
             "mic", "voice", "dictat", "speech", "audio", "record", "live",
             "camera", "photo", "image", "attach", "plus", "add", "upload",
             "file", "gallery", "emoji", "keyboard", "close", "cancel",
             "stop", "clear", "menu", "more", "model", "tool", "think", "search"
         )
+        private const val AUTO_COOLDOWN_MS = 8000L
+        private const val GEN_POLL_INTERVAL_MS = 1200L
+        private const val GEN_MAX_POLLS = 60 // ~72s max wait for peer reply
     }
 
     override fun onServiceConnected() {
@@ -48,6 +52,9 @@ class BatonAccessibilityService : AccessibilityService() {
         RelayStore.isServiceConnected = true
         RelayStore.onOverlayVisibilityChanged = { visible ->
             mainHandler.post { overlayView?.visibility = if (visible) View.VISIBLE else View.GONE }
+        }
+        RelayStore.onAutoStateChanged = { running ->
+            mainHandler.post { updateAutoButtonUi(running) }
         }
         mainHandler.post {
             attachFloatingPill()
@@ -65,17 +72,21 @@ class BatonAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {}
 
     override fun onUnbind(intent: Intent?): Boolean {
+        stopAutoMode("Service unbound")
         cleanupOverlay()
         RelayStore.isServiceConnected = false
         RelayStore.onOverlayVisibilityChanged = null
+        RelayStore.onAutoStateChanged = null
         RelayStore.notifyListeners()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        stopAutoMode("Service destroyed")
         cleanupOverlay()
         RelayStore.isServiceConnected = false
         RelayStore.onOverlayVisibilityChanged = null
+        RelayStore.onAutoStateChanged = null
         RelayStore.notifyListeners()
         super.onDestroy()
     }
@@ -111,20 +122,31 @@ class BatonAccessibilityService : AccessibilityService() {
         }
 
         val btnAB = makePillButton("A➔B", "#F5A623", "#0E1117") {
-            runFullRelay(AppProfiles.getAppA(), AppProfiles.getAppB(), "ARCHITECT", "BUILDER")
+            if (RelayStore.autoRunning) stopAutoMode("Manual tap")
+            runRelayHop(AppProfiles.getAppA(), AppProfiles.getAppB(), "ARCHITECT", "BUILDER", isAuto = false)
         }
         val btnBA = makePillButton("B➔A", "#2563EB", "#FFFFFF") {
-            runFullRelay(AppProfiles.getAppB(), AppProfiles.getAppA(), "BUILDER", "ARCHITECT")
+            if (RelayStore.autoRunning) stopAutoMode("Manual tap")
+            runRelayHop(AppProfiles.getAppB(), AppProfiles.getAppA(), "BUILDER", "ARCHITECT", isAuto = false)
         }
+        val autoBtn = makePillButton("AUTO", "#10B981", "#0E1117") {
+            if (RelayStore.autoRunning) {
+                stopAutoMode("Stopped by user")
+            } else {
+                startAutoLoop()
+            }
+        }
+        btnAuto = autoBtn
         val btnApp = makePillButton("APP", "#1F2937", "#F5A623") { openMainApp() }
 
         btnRow.addView(dragHandle)
         btnRow.addView(btnAB)
         btnRow.addView(btnBA)
+        btnRow.addView(autoBtn)
         btnRow.addView(btnApp)
 
         val status = TextView(this).apply {
-            text = "Baton Relay Ready"
+            text = "Baton Step 3 Ready"
             setTextColor(Color.parseColor("#9CA3AF"))
             textSize = 10f
             setPadding(dp(4), dp(4), dp(4), 0)
@@ -177,8 +199,19 @@ class BatonAccessibilityService : AccessibilityService() {
             wm.addView(root, params)
             overlayView = root
             root.visibility = if (RelayStore.overlayVisible) View.VISIBLE else View.GONE
+            updateAutoButtonUi(RelayStore.autoRunning)
         } catch (_: Exception) {
             overlayView = null
+        }
+    }
+
+    private fun updateAutoButtonUi(running: Boolean) {
+        val btn = btnAuto ?: return
+        btn.text = if (running) "STOP" else "AUTO"
+        btn.setTextColor(Color.parseColor(if (running) "#FFFFFF" else "#0E1117"))
+        btn.background = GradientDrawable().apply {
+            setColor(Color.parseColor(if (running) "#EF4444" else "#10B981"))
+            cornerRadius = dp(8).toFloat()
         }
     }
 
@@ -188,7 +221,7 @@ class BatonAccessibilityService : AccessibilityService() {
             textSize = 11f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor(fgHex))
-            setPadding(dp(10), dp(5), dp(10), dp(5))
+            setPadding(dp(9), dp(5), dp(9), dp(5))
             background = GradientDrawable().apply {
                 setColor(Color.parseColor(bgHex))
                 cornerRadius = dp(8).toFloat()
@@ -212,9 +245,45 @@ class BatonAccessibilityService : AccessibilityService() {
         mainHandler.post { statusText?.text = msg }
     }
 
+    private fun startAutoLoop() {
+        if (busy) {
+            updateStatus("Busy...")
+            return
+        }
+        if (RelayStore.turnCounter >= RelayStore.maxTurns) {
+            RelayStore.log("AUTO: Turn cap (${RelayStore.maxTurns}/${RelayStore.maxTurns}) reached — tap Reset")
+            updateStatus("Max ${RelayStore.maxTurns} turns (Reset)")
+            return
+        }
+        autoSessionToken++
+        RelayStore.setAuto(true)
+
+        val currentPkg = rootInActiveWindow?.packageName?.toString()
+        val appA = AppProfiles.getAppA()
+        val appB = AppProfiles.getAppB()
+        val startFromB = currentPkg == appB.packageName
+
+        if (startFromB) {
+            RelayStore.log("AUTO START: ${appB.displayName} (BUILDER) -> ${appA.displayName} (ARCHITECT)")
+            runRelayHop(appB, appA, "BUILDER", "ARCHITECT", isAuto = true)
+        } else {
+            RelayStore.log("AUTO START: ${appA.displayName} (ARCHITECT) -> ${appB.displayName} (BUILDER)")
+            runRelayHop(appA, appB, "ARCHITECT", "BUILDER", isAuto = true)
+        }
+    }
+
+    private fun stopAutoMode(reason: String) {
+        autoSessionToken++
+        if (RelayStore.autoRunning) {
+            RelayStore.log("AUTO STOP: $reason")
+        }
+        RelayStore.setAuto(false)
+        busy = false
+        updateStatus(reason)
+    }
+
     private fun launchProfile(profile: AppProfile): Boolean {
         val flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-        // For Gemini, always launch via com.google.android.apps.bard so Gemini opens (not Google Search)
         if (profile.launchPackage != profile.packageName) {
             val bardIntent = packageManager.getLaunchIntentForPackage(profile.launchPackage)
             if (bardIntent != null) {
@@ -256,62 +325,250 @@ class BatonAccessibilityService : AccessibilityService() {
         return false
     }
 
-    private fun runFullRelay(src: AppProfile, dst: AppProfile, fromRole: String, toRole: String) {
+    private fun runRelayHop(
+        src: AppProfile,
+        dst: AppProfile,
+        fromRole: String,
+        toRole: String,
+        isAuto: Boolean
+    ) {
+        val session = autoSessionToken
         if (busy) {
             updateStatus("Busy...")
             return
         }
+        if (isAuto && (!RelayStore.autoRunning || RelayStore.turnCounter >= RelayStore.maxTurns)) {
+            stopAutoMode("Turn cap ${RelayStore.turnCounter}/${RelayStore.maxTurns}")
+            return
+        }
+
         busy = true
         updateStatus("Capturing ${src.displayName}...")
         RelayStore.log("--- HOP: ${src.displayName} ($fromRole) -> ${dst.displayName} ($toRole) ---")
 
         val currentPkg = rootInActiveWindow?.packageName?.toString()
         val delayBeforeCapture = if (currentPkg == src.packageName) {
-            100L
+            120L
         } else {
             if (!launchProfile(src)) {
-                finishBusy("Cannot open ${src.displayName}")
+                if (isAuto) stopAutoMode("Cannot open ${src.displayName}") else finishBusy("Cannot open ${src.displayName}")
                 return
             }
-            700L
+            750L
         }
 
         mainHandler.postDelayed({
+            if (isAuto && (!RelayStore.autoRunning || session != autoSessionToken)) {
+                busy = false
+                return@postDelayed
+            }
             captureFromActiveApp(src) { rawText, method ->
                 if (rawText.isNullOrBlank()) {
-                    finishBusy("Capture failed in ${src.displayName}")
+                    if (isAuto) stopAutoMode("Capture failed in ${src.displayName}") else finishBusy("Capture failed in ${src.displayName}")
                     return@captureFromActiveApp
                 }
                 RelayStore.log("CAPTURED ${rawText.length} chars via $method")
                 val parsed = EnvelopeParser.parse(rawText)
+
                 if (parsed.isDone) {
                     RelayStore.log("STOP: ${src.displayName} signaled [[DONE]]")
-                    finishBusy("${src.displayName} sent [[DONE]]")
+                    if (isAuto) stopAutoMode("${src.displayName} sent [[DONE]]") else finishBusy("${src.displayName} sent [[DONE]]")
                     return@captureFromActiveApp
                 }
                 if (parsed.isAskUser) {
                     RelayStore.log("ASK_USER from ${src.displayName}: ${parsed.payload.take(120)}")
-                    finishBusy("${src.displayName} needs YOU")
+                    if (isAuto) stopAutoMode("${src.displayName} needs YOU") else finishBusy("${src.displayName} needs YOU")
                     return@captureFromActiveApp
                 }
+                if (parsed.errorBannerReason != null) {
+                    RelayStore.log("STOP: ${src.displayName} error (${parsed.errorBannerReason})")
+                    if (isAuto) stopAutoMode("Stopped: ${parsed.errorBannerReason}") else finishBusy("Error: ${parsed.errorBannerReason}")
+                    return@captureFromActiveApp
+                }
+
+                // Turn ID & Envelope validation in AUTO mode when expecting a reply
+                val expected = RelayStore.expectedReplyTurnId
+                if (isAuto && expected > 0) {
+                    val formatBad = !parsed.usedEnvelope || parsed.echoedTurnId != expected
+                    if (formatBad) {
+                        if (RelayStore.repairAttemptsForTurn < 1) {
+                            RelayStore.repairAttemptsForTurn++
+                            RelayStore.log("FORMAT VIOLATION (expected RE: $expected, env=${parsed.usedEnvelope}, got=${parsed.echoedTurnId}) — sending 1-time repair to ${src.displayName}")
+                            val repairMsg = EnvelopeParser.buildRepairPrompt(expected)
+                            deliverToApp(
+                                dst = src,
+                                text = repairMsg,
+                                autoClickSend = true,
+                                turnId = expected,
+                                usedEnvelope = true,
+                                holdReason = null,
+                                onDelivered = { clicked ->
+                                    if (!clicked) {
+                                        stopAutoMode("Repair send failed")
+                                    } else {
+                                        waitForPeerCompletion(src, dst, fromRole, toRole, expected, session)
+                                    }
+                                }
+                            )
+                            return@captureFromActiveApp
+                        } else {
+                            stopAutoMode("Format error twice (RE: $expected)")
+                            return@captureFromActiveApp
+                        }
+                    }
+                }
+
                 if (RelayStore.isDuplicate(parsed.payload)) {
                     RelayStore.log("BLOCKED duplicate payload (${parsed.payload.length} chars)")
-                    finishBusy("Duplicate blocked")
+                    if (isAuto) stopAutoMode("Duplicate blocked") else finishBusy("Duplicate blocked")
                     return@captureFromActiveApp
                 }
 
                 RelayStore.turnCounter++
+                RelayStore.repairAttemptsForTurn = 0
                 val nextTurn = RelayStore.turnCounter
+                RelayStore.expectedReplyTurnId = nextTurn
                 val wrapped = EnvelopeParser.wrapOutgoing(nextTurn, fromRole, toRole, RelayStore.maxTurns, parsed.payload)
                 val autoClickSend = parsed.holdReason == null
                 if (!autoClickSend) {
-                    RelayStore.log("HOLD FLAG (${parsed.holdReason}) — will paste WITHOUT auto-send")
+                    RelayStore.log("HOLD FLAG (${parsed.holdReason}) — pasting WITHOUT auto-send")
                 }
 
                 RelayStore.rememberSent(parsed.payload)
-                deliverToApp(dst, wrapped, autoClickSend, nextTurn, parsed.usedEnvelope, parsed.holdReason)
+                deliverToApp(
+                    dst = dst,
+                    text = wrapped,
+                    autoClickSend = autoClickSend,
+                    turnId = nextTurn,
+                    usedEnvelope = parsed.usedEnvelope,
+                    holdReason = parsed.holdReason,
+                    onDelivered = { clicked ->
+                        if (!autoClickSend) {
+                            if (isAuto) stopAutoMode("HOLD (${parsed.holdReason})") else finishBusy("HOLD (${parsed.holdReason})")
+                            return@deliverToApp
+                        }
+                        if (!clicked) {
+                            if (isAuto) stopAutoMode("Send button not clicked in ${dst.displayName}") else finishBusy("Pasted in ${dst.displayName} (tap Send)")
+                            return@deliverToApp
+                        }
+                        if (!isAuto) {
+                            finishBusy("Sent #$nextTurn -> ${dst.displayName}")
+                            return@deliverToApp
+                        }
+                        if (nextTurn >= RelayStore.maxTurns) {
+                            stopAutoMode("Done $nextTurn/${RelayStore.maxTurns} turns")
+                            return@deliverToApp
+                        }
+                        // Swap roles for next hop: dst will reply back to src
+                        waitForPeerCompletion(dst, src, toRole, fromRole, nextTurn, session)
+                    }
+                )
             }
         }, delayBeforeCapture)
+    }
+
+    private fun waitForPeerCompletion(
+        activePeer: AppProfile,
+        nextTarget: AppProfile,
+        fromRole: String,
+        toRole: String,
+        turnId: Int,
+        session: Int
+    ) {
+        updateStatus("Waiting ${activePeer.displayName} (#$turnId)...")
+        RelayStore.log("AUTO WAIT: Watching ${activePeer.displayName} for reply #$turnId...")
+        // Initial settle wait before polling (gives peer time to start generating)
+        mainHandler.postDelayed({
+            pollPeerCompletion(
+                activePeer = activePeer,
+                nextTarget = nextTarget,
+                fromRole = fromRole,
+                toRole = toRole,
+                turnId = turnId,
+                session = session,
+                poll = 0,
+                lastSample = null,
+                stableCount = 0
+            )
+        }, 3500L)
+    }
+
+    private fun pollPeerCompletion(
+        activePeer: AppProfile,
+        nextTarget: AppProfile,
+        fromRole: String,
+        toRole: String,
+        turnId: Int,
+        session: Int,
+        poll: Int,
+        lastSample: String?,
+        stableCount: Int
+    ) {
+        if (!RelayStore.autoRunning || session != autoSessionToken) {
+            busy = false
+            return
+        }
+        if (poll >= GEN_MAX_POLLS) {
+            stopAutoMode("Timeout waiting for ${activePeer.displayName}")
+            return
+        }
+
+        val root = rootInActiveWindow
+        val generating = root != null && isStopGeneratingVisible(root)
+        if (generating) {
+            updateStatus("${activePeer.displayName} typing... (${poll + 1})")
+            mainHandler.postDelayed({
+                pollPeerCompletion(activePeer, nextTarget, fromRole, toRole, turnId, session, poll + 1, null, 0)
+            }, GEN_POLL_INTERVAL_MS)
+            return
+        }
+
+        val sample = root?.let { extractBottomMessageText(it, logDetails = false) }?.trim()
+        val isOwnPrompt = sample != null && (sample.startsWith("[BATON #") || sample.startsWith("FORMAT ERROR:"))
+
+        if (!sample.isNullOrBlank() && !isOwnPrompt) {
+            val newStable = if (sample == lastSample) stableCount + 1 else 1
+            if (newStable >= 2) {
+                // Reply stabilized — wait cooldown then trigger next hop
+                updateStatus("Cooldown ${AUTO_COOLDOWN_MS / 1000}s -> ${nextTarget.displayName}")
+                RelayStore.log("AUTO READY (#$turnId): ${activePeer.displayName} stabilized (${sample.length} chars); cooling down ${AUTO_COOLDOWN_MS / 1000}s")
+                busy = false
+                mainHandler.postDelayed({
+                    if (!RelayStore.autoRunning || session != autoSessionToken) return@postDelayed
+                    runRelayHop(activePeer, nextTarget, fromRole, toRole, isAuto = true)
+                }, AUTO_COOLDOWN_MS)
+                return
+            } else {
+                updateStatus("Checking ${activePeer.displayName} stability...")
+                mainHandler.postDelayed({
+                    pollPeerCompletion(activePeer, nextTarget, fromRole, toRole, turnId, session, poll + 1, sample, newStable)
+                }, GEN_POLL_INTERVAL_MS)
+                return
+            }
+        }
+
+        mainHandler.postDelayed({
+            pollPeerCompletion(activePeer, nextTarget, fromRole, toRole, turnId, session, poll + 1, lastSample, 0)
+        }, GEN_POLL_INTERVAL_MS)
+    }
+
+    private fun isStopGeneratingVisible(root: AccessibilityNodeInfo): Boolean {
+        var found = false
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 45 || found) return
+            if (node.isVisibleToUser && node.isClickable) {
+                val id = node.viewIdResourceName?.substringAfterLast('/')?.lowercase() ?: ""
+                val desc = node.contentDescription?.toString()?.lowercase() ?: ""
+                val txt = node.text?.toString()?.lowercase() ?: ""
+                if ("stop" in desc || "stop_generating" in id || "stop_button" in id || txt == "stop" || "stop responding" in desc) {
+                    found = true
+                    return
+                }
+            }
+            for (i in 0 until node.childCount) walk(node.getChild(i), depth + 1)
+        }
+        walk(root, 0)
+        return found
     }
 
     private fun captureFromActiveApp(src: AppProfile, onDone: (String?, String) -> Unit) {
@@ -337,14 +594,14 @@ class BatonAccessibilityService : AccessibilityService() {
                         onDone(clipText, "Copy+ClipHop")
                     } else {
                         RelayStore.log("Copy+ClipHop returned nonce/empty; falling back to node read")
-                        val fallback = extractBottomMessageText(rootInActiveWindow ?: root)
+                        val fallback = extractBottomMessageText(rootInActiveWindow ?: root, logDetails = true)
                         onDone(fallback, "NodeFallback")
                     }
                 }
             }, 300)
         } else {
             RelayStore.log("No Copy button found in ${src.displayName}; reading bottom text node")
-            val text = extractBottomMessageText(root)
+            val text = extractBottomMessageText(root, logDetails = true)
             onDone(text, "NodeDirect")
         }
     }
@@ -377,7 +634,7 @@ class BatonAccessibilityService : AccessibilityService() {
         return pool.maxByOrNull { it.bottomY }?.node
     }
 
-    private fun extractBottomMessageText(root: AccessibilityNodeInfo): String? {
+    private fun extractBottomMessageText(root: AccessibilityNodeInfo, logDetails: Boolean): String? {
         val inputNode = findEditableNode(root)
         val inputRect = Rect()
         val hasInputBounds = if (inputNode != null) {
@@ -411,16 +668,17 @@ class BatonAccessibilityService : AccessibilityService() {
 
         val sorted = cands.sortedByDescending { it.bottomY }
         if (sorted.isEmpty()) {
-            RelayStore.log("NodeRead: 0 valid message candidates above composer")
+            if (logDetails) RelayStore.log("NodeRead: 0 valid message candidates above composer")
             return null
         }
 
-        val preview = sorted.take(3).joinToString(" | ") {
-            "y=${it.bottomY}: \"${it.text.replace('\n', ' ').take(40)}\""
+        if (logDetails) {
+            val preview = sorted.take(3).joinToString(" | ") {
+                "y=${it.bottomY}: \"${it.text.replace('\n', ' ').take(40)}\""
+            }
+            RelayStore.log("NodeRead top: $preview")
         }
-        RelayStore.log("NodeRead top: $preview")
 
-        // Prefer bottom-most text containing [[TO_PEER]], otherwise bottom-most substantial block
         val envCand = sorted.firstOrNull { it.text.contains("[[TO_PEER]]") }
         if (envCand != null) return envCand.text
         return sorted.first().text
@@ -448,11 +706,12 @@ class BatonAccessibilityService : AccessibilityService() {
         autoClickSend: Boolean,
         turnId: Int,
         usedEnvelope: Boolean,
-        holdReason: String?
+        holdReason: String?,
+        onDelivered: (Boolean) -> Unit
     ) {
         updateStatus("Switching -> ${dst.displayName}...")
         if (!launchProfile(dst)) {
-            finishBusy("Cannot open ${dst.displayName}")
+            onDelivered(false)
             return
         }
 
@@ -461,11 +720,10 @@ class BatonAccessibilityService : AccessibilityService() {
             val input1 = root1?.let { findEditableNode(it) }
             if (input1 == null) {
                 RelayStore.log("DELIVER FAIL: No editable input in ${dst.displayName}")
-                finishBusy("No input box in ${dst.displayName}")
+                onDelivered(false)
                 return@postDelayed
             }
 
-            // Step A: Click input to expand collapsed composers (Gemini)
             input1.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             input1.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
 
@@ -484,23 +742,27 @@ class BatonAccessibilityService : AccessibilityService() {
                 }
                 if (!filled) {
                     RelayStore.log("DELIVER FAIL: Could not inject text in ${dst.displayName}")
-                    finishBusy("Paste failed in ${dst.displayName}")
+                    onDelivered(false)
                     return@postDelayed
                 }
 
                 if (!autoClickSend) {
-                    finishBusy("HOLD ($holdReason) — Tap Send manually")
+                    onDelivered(false)
                     return@postDelayed
                 }
 
-                // Step B: Poll every 120ms up to ~2.4s for enabled Send button
-                // First 5 polls (0..4) ONLY accept explicit Send/Submit (never Voice/Mic)
-                pollAndClickSend(dst, turnId, usedEnvelope, attempt = 0)
+                pollAndClickSend(dst, turnId, usedEnvelope, attempt = 0, onDelivered = onDelivered)
             }, 350)
-        }, 700)
+        }, 750)
     }
 
-    private fun pollAndClickSend(dst: AppProfile, turnId: Int, usedEnvelope: Boolean, attempt: Int) {
+    private fun pollAndClickSend(
+        dst: AppProfile,
+        turnId: Int,
+        usedEnvelope: Boolean,
+        attempt: Int,
+        onDelivered: (Boolean) -> Unit
+    ) {
         val root = rootInActiveWindow
         val input = root?.let { findEditableNode(it) }
         val allowPosFallback = attempt >= 5
@@ -519,7 +781,7 @@ class BatonAccessibilityService : AccessibilityService() {
             if (clicked) {
                 val envTag = if (usedEnvelope) "envelope" else "full"
                 RelayStore.log("DELIVER PASS #$turnId -> ${dst.displayName} (ok=true, $envTag, poll=${attempt + 1}, desc=$desc, id=$id)")
-                finishBusy("Sent #$turnId -> ${dst.displayName}")
+                onDelivered(true)
                 return
             } else {
                 RelayStore.log("Send click returned false on poll=${attempt + 1} (desc=$desc, id=$id); retrying...")
@@ -527,13 +789,13 @@ class BatonAccessibilityService : AccessibilityService() {
         }
 
         if (attempt >= 18) {
-            RelayStore.log("DELIVER PARTIAL #$turnId -> ${dst.displayName}: Pasted OK, Send button not clicked (tap Send)")
-            finishBusy("Pasted in ${dst.displayName} (tap Send)")
+            RelayStore.log("DELIVER PARTIAL #$turnId -> ${dst.displayName}: Pasted OK, Send button not clicked")
+            onDelivered(false)
             return
         }
 
         mainHandler.postDelayed({
-            pollAndClickSend(dst, turnId, usedEnvelope, attempt + 1)
+            pollAndClickSend(dst, turnId, usedEnvelope, attempt + 1, onDelivered)
         }, 120)
     }
 
@@ -589,7 +851,6 @@ class BatonAccessibilityService : AccessibilityService() {
                     if (allowPositionalFallback && hasInput) {
                         val r = Rect()
                         node.getBoundsInScreen(r)
-                        // Align with full vertical span of multi-line composer (including bottom-right action bar)
                         val vertAligned = r.centerY() in (inputRect.top - dp(24))..(inputRect.bottom + dp(68))
                         val toRight = r.left >= inputRect.centerX()
                         val validSize = r.width() in dp(20)..dp(88) && r.height() in dp(20)..dp(88)
@@ -604,7 +865,6 @@ class BatonAccessibilityService : AccessibilityService() {
         walk(root, 0)
 
         if (explicitSend != null) return explicitSend
-        // Pick the bottom-rightmost non-blocked enabled button near the composer
         return posCands.maxWithOrNull(compareBy<PosCand> { it.rightX }.thenBy { it.bottomY })?.node
     }
 
