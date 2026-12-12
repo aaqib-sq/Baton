@@ -43,7 +43,7 @@ class BatonAccessibilityService : AccessibilityService() {
         )
         private const val AUTO_COOLDOWN_MS = 8000L
         private const val GEN_POLL_INTERVAL_MS = 1200L
-        private const val GEN_MAX_POLLS = 60 // ~72s max wait for peer reply
+        private const val GEN_MAX_POLLS = 60
     }
 
     override fun onServiceConnected() {
@@ -146,7 +146,7 @@ class BatonAccessibilityService : AccessibilityService() {
         btnRow.addView(btnApp)
 
         val status = TextView(this).apply {
-            text = "Baton Step 3 Ready"
+            text = "Baton Step 3B Ready"
             setTextColor(Color.parseColor("#9CA3AF"))
             textSize = 10f
             setPadding(dp(4), dp(4), dp(4), 0)
@@ -386,7 +386,6 @@ class BatonAccessibilityService : AccessibilityService() {
                     return@captureFromActiveApp
                 }
 
-                // Turn ID & Envelope validation in AUTO mode when expecting a reply
                 val expected = RelayStore.expectedReplyTurnId
                 if (isAuto && expected > 0) {
                     val formatBad = !parsed.usedEnvelope || parsed.echoedTurnId != expected
@@ -459,7 +458,6 @@ class BatonAccessibilityService : AccessibilityService() {
                             stopAutoMode("Done $nextTurn/${RelayStore.maxTurns} turns")
                             return@deliverToApp
                         }
-                        // Swap roles for next hop: dst will reply back to src
                         waitForPeerCompletion(dst, src, toRole, fromRole, nextTurn, session)
                     }
                 )
@@ -477,7 +475,6 @@ class BatonAccessibilityService : AccessibilityService() {
     ) {
         updateStatus("Waiting ${activePeer.displayName} (#$turnId)...")
         RelayStore.log("AUTO WAIT: Watching ${activePeer.displayName} for reply #$turnId...")
-        // Initial settle wait before polling (gives peer time to start generating)
         mainHandler.postDelayed({
             pollPeerCompletion(
                 activePeer = activePeer,
@@ -529,7 +526,6 @@ class BatonAccessibilityService : AccessibilityService() {
         if (!sample.isNullOrBlank() && !isOwnPrompt) {
             val newStable = if (sample == lastSample) stableCount + 1 else 1
             if (newStable >= 2) {
-                // Reply stabilized — wait cooldown then trigger next hop
                 updateStatus("Cooldown ${AUTO_COOLDOWN_MS / 1000}s -> ${nextTarget.displayName}")
                 RelayStore.log("AUTO READY (#$turnId): ${activePeer.displayName} stabilized (${sample.length} chars); cooling down ${AUTO_COOLDOWN_MS / 1000}s")
                 busy = false
@@ -635,6 +631,7 @@ class BatonAccessibilityService : AccessibilityService() {
     }
 
     private fun extractBottomMessageText(root: AccessibilityNodeInfo, logDetails: Boolean): String? {
+        val screenW = resources.displayMetrics.widthPixels
         val inputNode = findEditableNode(root)
         val inputRect = Rect()
         val hasInputBounds = if (inputNode != null) {
@@ -643,22 +640,23 @@ class BatonAccessibilityService : AccessibilityService() {
         } else false
         val inputHint = inputNode?.hintText?.toString()?.trim()?.lowercase() ?: ""
 
-        data class TxtCand(val text: String, val bottomY: Int)
+        data class TxtCand(val text: String, val topY: Int, val bottomY: Int, val leftX: Int, val rightX: Int)
         val cands = mutableListOf<TxtCand>()
 
         fun walk(node: AccessibilityNodeInfo?, depth: Int) {
             if (node == null || depth > 45) return
             if (node.isVisibleToUser && !node.isEditable) {
                 val t = node.text?.toString()?.trim() ?: ""
-                if (t.length >= 12) {
+                if (t.length >= 4) {
                     val r = Rect()
                     node.getBoundsInScreen(r)
                     val belowInput = hasInputBounds && r.bottom > (inputRect.top - dp(4))
+                    val aboveTopBar = r.top < dp(48)
                     val lower = t.lowercase()
                     val isPlaceholder = (inputHint.isNotEmpty() && lower == inputHint) ||
                         (t.length < 80 && (lower.startsWith("message in ") || lower.startsWith("ask gemini") || lower == "message" || lower.startsWith("type a message")))
-                    if (!belowInput && !isPlaceholder) {
-                        cands.add(TxtCand(t, r.bottom))
+                    if (!belowInput && !aboveTopBar && !isPlaceholder) {
+                        cands.add(TxtCand(t, r.top, r.bottom, r.left, r.right))
                     }
                 }
             }
@@ -666,22 +664,55 @@ class BatonAccessibilityService : AccessibilityService() {
         }
         walk(root, 0)
 
-        val sorted = cands.sortedByDescending { it.bottomY }
-        if (sorted.isEmpty()) {
+        if (cands.isEmpty()) {
             if (logDetails) RelayStore.log("NodeRead: 0 valid message candidates above composer")
             return null
         }
 
-        if (logDetails) {
-            val preview = sorted.take(3).joinToString(" | ") {
-                "y=${it.bottomY}: \"${it.text.replace('\n', ' ').take(40)}\""
+        // Sort top-to-bottom so we can walk backward from the bottom-most AI paragraph
+        val topDown = cands.sortedWith(compareBy<TxtCand> { it.topY }.thenBy { it.leftX })
+
+        // Walk upward from the bottom-most candidate to merge all paragraphs of the SAME AI reply
+        val replyBlocks = mutableListOf<TxtCand>()
+        var nextTopY: Int? = null
+        for (i in topDown.indices.reversed()) {
+            val c = topDown[i]
+            val isPromptBoundary = c.text.startsWith("[BATON #") ||
+                c.text.contains("Reply with exactly one:") ||
+                c.text.startsWith("PEER CONTRACT") ||
+                c.text.startsWith("FORMAT ERROR:")
+            if (isPromptBoundary) break
+
+            // Right-aligned user bubble check (user messages sit on the right side of the screen)
+            val isRightUserBubble = c.leftX > (screenW * 0.28f).toInt() && c.rightX > (screenW * 0.85f).toInt()
+            if (isRightUserBubble) {
+                if (replyBlocks.isNotEmpty()) break else continue
             }
-            RelayStore.log("NodeRead top: $preview")
+
+            if (nextTopY != null) {
+                val gap = nextTopY - c.bottomY
+                // A large gap (> 56dp) separates two distinct chat messages, unless we're inside an envelope
+                val hasOpenEnvAbove = replyBlocks.none { it.text.contains("[[TO_PEER]]") } &&
+                    replyBlocks.any { it.text.contains("[[/TO_PEER]]") || it.text.startsWith("RE:") }
+                if (gap > dp(56) && !hasOpenEnvAbove && replyBlocks.sumOf { it.text.length } >= 25) {
+                    break
+                }
+            }
+
+            replyBlocks.add(0, c)
+            nextTopY = c.topY
         }
 
-        val envCand = sorted.firstOrNull { it.text.contains("[[TO_PEER]]") }
-        if (envCand != null) return envCand.text
-        return sorted.first().text
+        if (replyBlocks.isEmpty()) {
+            if (logDetails) RelayStore.log("NodeRead: 0 AI reply blocks found")
+            return null
+        }
+
+        val merged = replyBlocks.joinToString("\n") { it.text }
+        if (logDetails) {
+            RelayStore.log("NodeRead merged ${replyBlocks.size} block(s), ${merged.length} chars; last=\"${replyBlocks.last().text.replace('\n', ' ').take(40)}\"")
+        }
+        return merged
     }
 
     private fun readClipboardViaHop(onResult: (String?) -> Unit) {
