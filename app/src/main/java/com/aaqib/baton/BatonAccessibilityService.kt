@@ -32,6 +32,16 @@ class BatonAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var busy = false
 
+    companion object {
+        // Never click these buttons when hunting for Send
+        private val BLOCKED_SEND_KEYWORDS = listOf(
+            "mic", "voice", "dictat", "speech", "audio", "record", "live",
+            "camera", "photo", "image", "attach", "plus", "add", "upload",
+            "file", "gallery", "emoji", "keyboard", "close", "cancel",
+            "stop", "clear", "menu", "more", "model", "tool", "think", "search"
+        )
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         AppProfiles.load(applicationContext)
@@ -314,7 +324,6 @@ class BatonAccessibilityService : AccessibilityService() {
 
         val copyBtn = findBottomMessageCopyButton(root)
         if (copyBtn != null) {
-            // Sentinel Nonce check: write nonce before clicking Copy
             val nonce = "__BATON_NONCE_${System.currentTimeMillis()}__"
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("baton_nonce", nonce))
@@ -369,6 +378,14 @@ class BatonAccessibilityService : AccessibilityService() {
     }
 
     private fun extractBottomMessageText(root: AccessibilityNodeInfo): String? {
+        val inputNode = findEditableNode(root)
+        val inputRect = Rect()
+        val hasInputBounds = if (inputNode != null) {
+            inputNode.getBoundsInScreen(inputRect)
+            inputRect.top > 0
+        } else false
+        val inputHint = inputNode?.hintText?.toString()?.trim()?.lowercase() ?: ""
+
         data class TxtCand(val text: String, val bottomY: Int)
         val cands = mutableListOf<TxtCand>()
 
@@ -379,17 +396,34 @@ class BatonAccessibilityService : AccessibilityService() {
                 if (t.length >= 12) {
                     val r = Rect()
                     node.getBoundsInScreen(r)
-                    cands.add(TxtCand(t, r.bottom))
+                    val belowInput = hasInputBounds && r.bottom > (inputRect.top - dp(4))
+                    val lower = t.lowercase()
+                    val isPlaceholder = (inputHint.isNotEmpty() && lower == inputHint) ||
+                        (t.length < 80 && (lower.startsWith("message in ") || lower.startsWith("ask gemini") || lower == "message" || lower.startsWith("type a message")))
+                    if (!belowInput && !isPlaceholder) {
+                        cands.add(TxtCand(t, r.bottom))
+                    }
                 }
             }
             for (i in 0 until node.childCount) walk(node.getChild(i), depth + 1)
         }
         walk(root, 0)
 
+        val sorted = cands.sortedByDescending { it.bottomY }
+        if (sorted.isEmpty()) {
+            RelayStore.log("NodeRead: 0 valid message candidates above composer")
+            return null
+        }
+
+        val preview = sorted.take(3).joinToString(" | ") {
+            "y=${it.bottomY}: \"${it.text.replace('\n', ' ').take(40)}\""
+        }
+        RelayStore.log("NodeRead top: $preview")
+
         // Prefer bottom-most text containing [[TO_PEER]], otherwise bottom-most substantial block
-        val envCand = cands.filter { it.text.contains("[[TO_PEER]]") }.maxByOrNull { it.bottomY }
+        val envCand = sorted.firstOrNull { it.text.contains("[[TO_PEER]]") }
         if (envCand != null) return envCand.text
-        return cands.maxByOrNull { it.bottomY }?.text
+        return sorted.first().text
     }
 
     private fun readClipboardViaHop(onResult: (String?) -> Unit) {
@@ -422,7 +456,6 @@ class BatonAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Wait for destination app to come to foreground, then expand input & fill
         mainHandler.postDelayed({
             val root1 = rootInActiveWindow
             val input1 = root1?.let { findEditableNode(it) }
@@ -444,7 +477,6 @@ class BatonAccessibilityService : AccessibilityService() {
                 }
                 var filled = freshInput.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
                 if (!filled) {
-                    // Fallback: Clipboard + ACTION_PASTE
                     val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     cm.setPrimaryClip(ClipData.newPlainText("baton_payload", text))
                     filled = freshInput.performAction(AccessibilityNodeInfo.ACTION_PASTE)
@@ -461,27 +493,41 @@ class BatonAccessibilityService : AccessibilityService() {
                     return@postDelayed
                 }
 
-                // Step B: Poll every 120ms up to 2.4s for Send button (replaces Mic in Gemini)
+                // Step B: Poll every 120ms up to ~2.4s for enabled Send button
+                // First 5 polls (0..4) ONLY accept explicit Send/Submit (never Voice/Mic)
                 pollAndClickSend(dst, turnId, usedEnvelope, attempt = 0)
-            }, 300)
+            }, 350)
         }, 700)
     }
 
     private fun pollAndClickSend(dst: AppProfile, turnId: Int, usedEnvelope: Boolean, attempt: Int) {
         val root = rootInActiveWindow
         val input = root?.let { findEditableNode(it) }
-        val sendBtn = if (root != null) findSendButton(root, input) else null
+        val allowPosFallback = attempt >= 5
+        val sendBtn = if (root != null) findSendButton(root, input, allowPosFallback) else null
 
         if (sendBtn != null) {
-            val clicked = sendBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            val envTag = if (usedEnvelope) "envelope" else "full"
-            RelayStore.log("DELIVER PASS #$turnId -> ${dst.displayName} (sendClick=$clicked, $envTag, poll=${attempt + 1})")
-            finishBusy("Sent #$turnId -> ${dst.displayName}")
-            return
+            val desc = sendBtn.contentDescription?.toString() ?: ""
+            val id = sendBtn.viewIdResourceName?.substringAfterLast('/') ?: ""
+            var clicked = sendBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            if (!clicked) {
+                val parent = sendBtn.parent
+                if (parent != null && parent.isClickable && parent.isEnabled) {
+                    clicked = parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                }
+            }
+            if (clicked) {
+                val envTag = if (usedEnvelope) "envelope" else "full"
+                RelayStore.log("DELIVER PASS #$turnId -> ${dst.displayName} (ok=true, $envTag, poll=${attempt + 1}, desc=$desc, id=$id)")
+                finishBusy("Sent #$turnId -> ${dst.displayName}")
+                return
+            } else {
+                RelayStore.log("Send click returned false on poll=${attempt + 1} (desc=$desc, id=$id); retrying...")
+            }
         }
 
         if (attempt >= 18) {
-            RelayStore.log("DELIVER PARTIAL #$turnId -> ${dst.displayName}: Pasted OK, Send button not found (tap Send)")
+            RelayStore.log("DELIVER PARTIAL #$turnId -> ${dst.displayName}: Pasted OK, Send button not clicked (tap Send)")
             finishBusy("Pasted in ${dst.displayName} (tap Send)")
             return
         }
@@ -505,39 +551,61 @@ class BatonAccessibilityService : AccessibilityService() {
         return found
     }
 
-    private fun findSendButton(root: AccessibilityNodeInfo, inputNode: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+    private fun isBlockedSendCandidate(desc: String, id: String, txt: String): Boolean {
+        val combined = "$desc $id $txt"
+        return BLOCKED_SEND_KEYWORDS.any { combined.contains(it) }
+    }
+
+    private fun findSendButton(
+        root: AccessibilityNodeInfo,
+        inputNode: AccessibilityNodeInfo?,
+        allowPositionalFallback: Boolean
+    ): AccessibilityNodeInfo? {
         val inputRect = Rect()
-        inputNode?.getBoundsInScreen(inputRect)
+        val hasInput = if (inputNode != null) {
+            inputNode.getBoundsInScreen(inputRect)
+            inputRect.width() > 0
+        } else false
 
         var explicitSend: AccessibilityNodeInfo? = null
-        var nearRightBtn: AccessibilityNodeInfo? = null
+        data class PosCand(val node: AccessibilityNodeInfo, val rightX: Int, val bottomY: Int)
+        val posCands = mutableListOf<PosCand>()
 
         fun walk(node: AccessibilityNodeInfo?, depth: Int) {
             if (node == null || depth > 45 || explicitSend != null) return
-            if (node.isVisibleToUser && node.isClickable && !node.isEditable) {
+            if (node.isVisibleToUser && node.isClickable && node.isEnabled && !node.isEditable) {
                 val id = node.viewIdResourceName?.substringAfterLast('/')?.lowercase() ?: ""
                 val desc = node.contentDescription?.toString()?.lowercase() ?: ""
                 val txt = node.text?.toString()?.lowercase() ?: ""
 
-                if ("send" in desc || "send" in id || "send" in txt || "submit" in desc || "submit" in id) {
-                    explicitSend = node
-                    return
-                }
+                if (!isBlockedSendCandidate(desc, id, txt)) {
+                    val isExplicit = "send" in desc || "send" in id || "send" in txt ||
+                        "submit" in desc || "submit" in id || desc == "go"
+                    if (isExplicit) {
+                        explicitSend = node
+                        return
+                    }
 
-                if (inputNode != null) {
-                    val r = Rect()
-                    node.getBoundsInScreen(r)
-                    val sameRow = abs(r.centerY() - inputRect.centerY()) < dp(56)
-                    val toRight = r.left >= inputRect.centerX()
-                    if (sameRow && toRight && r.width() in dp(20)..dp(88)) {
-                        nearRightBtn = node
+                    if (allowPositionalFallback && hasInput) {
+                        val r = Rect()
+                        node.getBoundsInScreen(r)
+                        // Align with full vertical span of multi-line composer (including bottom-right action bar)
+                        val vertAligned = r.centerY() in (inputRect.top - dp(24))..(inputRect.bottom + dp(68))
+                        val toRight = r.left >= inputRect.centerX()
+                        val validSize = r.width() in dp(20)..dp(88) && r.height() in dp(20)..dp(88)
+                        if (vertAligned && toRight && validSize) {
+                            posCands.add(PosCand(node, r.right, r.bottom))
+                        }
                     }
                 }
             }
             for (i in 0 until node.childCount) walk(node.getChild(i), depth + 1)
         }
         walk(root, 0)
-        return explicitSend ?: nearRightBtn
+
+        if (explicitSend != null) return explicitSend
+        // Pick the bottom-rightmost non-blocked enabled button near the composer
+        return posCands.maxWithOrNull(compareBy<PosCand> { it.rightX }.thenBy { it.bottomY })?.node
     }
 
     private fun finishBusy(msg: String) {

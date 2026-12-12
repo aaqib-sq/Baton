@@ -42,14 +42,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         val title = TextView(this).apply {
-            text = "Baton — Relay (Step 2)"
+            text = "Baton — Relay (Step 2B)"
             textSize = 20f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#F5A623"))
         }
 
         val sub = TextView(this).apply {
-            text = "v$verName • Full-Screen Copy + Switch + Turn ID"
+            text = "v$verName • Fixed Send Click + Voice Guard + Muse Capture"
             textSize = 12f
             setTextColor(Color.parseColor("#9CA3AF"))
             setPadding(0, dp(2), 0, dp(10))
@@ -61,7 +61,6 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(12), dp(10), dp(12), dp(10))
         }
 
-        // App A & App B Pickers
         val pickRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(10), 0, dp(6))
@@ -79,7 +78,6 @@ class MainActivity : AppCompatActivity() {
         pickRow.addView(btnAppA, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
         pickRow.addView(btnAppB, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-        // Peer Contract Copy Row
         val contractRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, 0, 0, dp(6))
@@ -93,7 +91,6 @@ class MainActivity : AppCompatActivity() {
         contractRow.addView(btnContractA, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
         contractRow.addView(btnContractB, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-        // Settings / Pill / Log / Clear Row
         val actionRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, 0, 0, dp(10))
@@ -105,7 +102,7 @@ class MainActivity : AppCompatActivity() {
             RelayStore.toggleOverlay()
         }
         val btnCopyLog = makeButton("Copy Log", "#1F2937", "#F5A623") {
-            copyToClipboard("Baton Step 2 Log", RelayStore.buildLogReport(), "Log copied!")
+            copyToClipboard("Baton Step 2B Log", RelayStore.buildLogReport(), "Log copied!")
         }
         val btnClear = makeButton("Reset", "#1F2937", "#EF4444") {
             RelayStore.clearLogs()

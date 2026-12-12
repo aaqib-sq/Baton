@@ -10,7 +10,7 @@ object RelayStore {
     @Volatile var overlayVisible: Boolean = true
     @Volatile var turnCounter: Int = 0
     @Volatile var maxTurns: Int = 5
-    @Volatile var lastStatus: String = "Phase 2.1 Step 2 Ready"
+    @Volatile var lastStatus: String = "Phase 2.1 Step 2B Ready"
 
     @Volatile var pendingClipboardCallback: ((String?) -> Unit)? = null
 
@@ -54,13 +54,13 @@ object RelayStore {
     @Synchronized
     fun buildLogReport(): String {
         val sb = StringBuilder()
-        sb.appendLine("=== BATON PHASE 2.1 STEP 2 ===")
+        sb.appendLine("=== BATON PHASE 2.1 STEP 2B ===")
         sb.appendLine("App A (ARCHITECT): ${AppProfiles.getAppA().displayName} [${AppProfiles.getAppA().launchPackage}]")
         sb.appendLine("App B (BUILDER):   ${AppProfiles.getAppB().displayName} [${AppProfiles.getAppB().launchPackage}]")
         sb.appendLine("Turns: $turnCounter / $maxTurns")
         sb.appendLine()
         if (logs.isEmpty()) {
-            sb.appendLine("How to test Step 2:")
+            sb.appendLine("How to test Step 2B:")
             sb.appendLine("1. Pick App A (Gemini) & App B (Muse).")
             sb.appendLine("2. Open Gemini chat with any reply visible.")
             sb.appendLine("3. Tap A->B on the pill (copies reply, switches to Muse, pastes & sends).")
