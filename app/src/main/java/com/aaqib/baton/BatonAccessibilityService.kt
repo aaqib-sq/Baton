@@ -1,11 +1,13 @@
 package com.aaqib.baton
 
 import android.accessibilityservice.AccessibilityService
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
@@ -33,6 +35,15 @@ class BatonAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var busy = false
     private var autoSessionToken = 0
+    private var screenOffReceiverRegistered = false
+
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF && RelayStore.autoRunning) {
+                stopAutoMode("SCREEN_OFF", BatonState.PAUSED, notifyTitle = "Baton Paused", notifyBody = "Screen turned off during AUTO relay.")
+            }
+        }
+    }
 
     companion object {
         private val BLOCKED_SEND_KEYWORDS = listOf(
@@ -43,22 +54,39 @@ class BatonAccessibilityService : AccessibilityService() {
         )
         private const val AUTO_COOLDOWN_MS = 8000L
         private const val GEN_POLL_INTERVAL_MS = 1200L
-        private const val GEN_MAX_POLLS = 150 // ~3 min max
+        private const val GEN_MAX_POLLS = 150
         private const val SEND_VERIFY_POLL_MS = 400L
-        private const val SEND_VERIFY_MAX_POLLS = 8 // ~3.2s
+        private const val SEND_VERIFY_MAX_POLLS = 8
         private const val CLIP_HOP_TIMEOUT_MS = 1000L
     }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         AppProfiles.load(applicationContext)
+        BatonNotifier.ensureChannels(applicationContext)
         RelayStore.loadState(applicationContext)
         RelayStore.isServiceConnected = true
         RelayStore.onOverlayVisibilityChanged = { visible ->
             mainHandler.post { overlayView?.visibility = if (visible) View.VISIBLE else View.GONE }
         }
         RelayStore.onAutoStateChanged = { running ->
-            mainHandler.post { updateAutoButtonUi(running) }
+            mainHandler.post {
+                updateAutoButtonUi(running)
+                overlayView?.keepScreenOn = running
+                if (running) BatonForegroundService.start(applicationContext)
+                else BatonForegroundService.stop(applicationContext)
+            }
+        }
+        RelayStore.onNotificationStopRequested = {
+            mainHandler.post {
+                if (RelayStore.autoRunning) {
+                    stopAutoMode("STOPPED_FROM_NOTIF", BatonState.PAUSED)
+                }
+            }
+        }
+        if (!screenOffReceiverRegistered) {
+            registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
+            screenOffReceiverRegistered = true
         }
         mainHandler.post {
             attachFloatingPill()
@@ -76,23 +104,34 @@ class BatonAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {}
 
     override fun onUnbind(intent: Intent?): Boolean {
+        unregisterScreenOffReceiver()
         stopAutoMode("Service unbound", BatonState.PAUSED)
         cleanupOverlay()
         RelayStore.isServiceConnected = false
         RelayStore.onOverlayVisibilityChanged = null
         RelayStore.onAutoStateChanged = null
+        RelayStore.onNotificationStopRequested = null
         RelayStore.notifyListeners()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        unregisterScreenOffReceiver()
         stopAutoMode("Service destroyed", BatonState.PAUSED)
         cleanupOverlay()
         RelayStore.isServiceConnected = false
         RelayStore.onOverlayVisibilityChanged = null
         RelayStore.onAutoStateChanged = null
+        RelayStore.onNotificationStopRequested = null
         RelayStore.notifyListeners()
         super.onDestroy()
+    }
+
+    private fun unregisterScreenOffReceiver() {
+        if (screenOffReceiverRegistered) {
+            try { unregisterReceiver(screenOffReceiver) } catch (_: Exception) {}
+            screenOffReceiverRegistered = false
+        }
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
@@ -150,7 +189,7 @@ class BatonAccessibilityService : AccessibilityService() {
         btnRow.addView(btnApp)
 
         val status = TextView(this).apply {
-            text = "Baton Step 3C"
+            text = "Baton Phase 3 Ready"
             setTextColor(Color.parseColor("#9CA3AF"))
             textSize = 10f
             setPadding(dp(4), dp(4), dp(4), 0)
@@ -203,6 +242,7 @@ class BatonAccessibilityService : AccessibilityService() {
             wm.addView(root, params)
             overlayView = root
             root.visibility = if (RelayStore.overlayVisible) View.VISIBLE else View.GONE
+            root.keepScreenOn = RelayStore.autoRunning
             updateAutoButtonUi(RelayStore.autoRunning)
         } catch (_: Exception) {
             overlayView = null
@@ -257,6 +297,7 @@ class BatonAccessibilityService : AccessibilityService() {
         if (RelayStore.turnCounter >= RelayStore.maxTurns) {
             RelayStore.log("AUTO: Turn cap (${RelayStore.maxTurns}/${RelayStore.maxTurns}) reached — tap Reset")
             RelayStore.transition(applicationContext, BatonState.STOPPED, "TURN_CAP")
+            BatonNotifier.alert(applicationContext, "Baton Stopped", "Turn cap (${RelayStore.maxTurns}/${RelayStore.maxTurns}) reached. Tap Reset for a new run.")
             updateStatus("Max ${RelayStore.maxTurns} turns (Reset)")
             return
         }
@@ -264,6 +305,7 @@ class BatonAccessibilityService : AccessibilityService() {
         if (RelayStore.isSessionTimedOut()) {
             RelayStore.log("AUTO: 15-min wall-clock cap reached — tap Reset")
             RelayStore.transition(applicationContext, BatonState.STOPPED, "WALL_CLOCK_CAP")
+            BatonNotifier.alert(applicationContext, "Baton Stopped", "15-minute session limit reached.")
             updateStatus("15m limit reached (Reset)")
             return
         }
@@ -284,15 +326,24 @@ class BatonAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun stopAutoMode(reason: String, targetState: BatonState = BatonState.STOPPED) {
+    private fun stopAutoMode(
+        reason: String,
+        targetState: BatonState = BatonState.STOPPED,
+        notifyTitle: String? = null,
+        notifyBody: String? = null
+    ) {
         autoSessionToken++
-        if (RelayStore.autoRunning) {
+        val wasAuto = RelayStore.autoRunning
+        if (wasAuto) {
             RelayStore.log("${targetState.name}: $reason")
         }
         RelayStore.setAuto(false)
         RelayStore.transition(applicationContext, targetState, reason)
         busy = false
         updateStatus(reason)
+        if (notifyTitle != null && notifyBody != null) {
+            BatonNotifier.alert(applicationContext, notifyTitle, notifyBody)
+        }
     }
 
     private fun isExpectedForeground(expected: AppProfile): Boolean {
@@ -393,11 +444,11 @@ class BatonAccessibilityService : AccessibilityService() {
             return
         }
         if (isAuto && (!RelayStore.autoRunning || RelayStore.turnCounter >= RelayStore.maxTurns)) {
-            stopAutoMode("TURN_CAP_${RelayStore.turnCounter}/${RelayStore.maxTurns}", BatonState.STOPPED)
+            stopAutoMode("TURN_CAP_${RelayStore.turnCounter}/${RelayStore.maxTurns}", BatonState.STOPPED, "Baton Stopped", "Turn cap (${RelayStore.maxTurns}/${RelayStore.maxTurns}) reached.")
             return
         }
         if (isAuto && RelayStore.isSessionTimedOut()) {
-            stopAutoMode("WALL_CLOCK_CAP", BatonState.STOPPED)
+            stopAutoMode("WALL_CLOCK_CAP", BatonState.STOPPED, "Baton Stopped", "15-minute session limit reached.")
             return
         }
 
@@ -410,7 +461,7 @@ class BatonAccessibilityService : AccessibilityService() {
             120L
         } else {
             if (!launchProfile(src)) {
-                if (isAuto) stopAutoMode("CANNOT_OPEN_${src.displayName}", BatonState.PAUSED)
+                if (isAuto) stopAutoMode("CANNOT_OPEN_${src.displayName}", BatonState.PAUSED, "Baton Paused", "Cannot open ${src.displayName}.")
                 else finishBusy("Cannot open ${src.displayName}")
                 return
             }
@@ -423,7 +474,7 @@ class BatonAccessibilityService : AccessibilityService() {
                 return@postDelayed
             }
             if (!checkForeignWindow(src, "capture")) {
-                if (isAuto) stopAutoMode("FOREIGN_WINDOW", BatonState.PAUSED)
+                if (isAuto) stopAutoMode("FOREIGN_WINDOW", BatonState.PAUSED, "Baton Paused", "Unexpected window appeared instead of ${src.displayName}.")
                 else {
                     RelayStore.transition(applicationContext, BatonState.PAUSED, "FOREIGN_WINDOW")
                     finishBusy("Paused: wrong window")
@@ -433,7 +484,7 @@ class BatonAccessibilityService : AccessibilityService() {
 
             captureFromActiveApp(src, RelayStore.expectedReplyTurnId, isAuto) { rawText, method ->
                 if (rawText.isNullOrBlank()) {
-                    if (isAuto) stopAutoMode("CAPTURE_FAILED", BatonState.PAUSED)
+                    if (isAuto) stopAutoMode("CAPTURE_FAILED", BatonState.PAUSED, "Baton Paused", "Could not capture reply from ${src.displayName}.")
                     else finishBusy("Capture failed in ${src.displayName}")
                     return@captureFromActiveApp
                 }
@@ -454,27 +505,30 @@ class BatonAccessibilityService : AccessibilityService() {
                 when (result) {
                     is ValidationResult.Done -> {
                         RelayStore.log("STOP: ${src.displayName} signaled [[DONE]]")
-                        if (isAuto) stopAutoMode("DONE", BatonState.STOPPED)
+                        if (isAuto) stopAutoMode("DONE", BatonState.STOPPED, "Baton Done", "${src.displayName} signaled [[DONE]].")
                         else {
                             RelayStore.transition(applicationContext, BatonState.STOPPED, "DONE")
+                            BatonNotifier.alert(applicationContext, "Baton Done", "${src.displayName} signaled [[DONE]].")
                             finishBusy("${src.displayName} sent [[DONE]]")
                         }
                     }
 
                     is ValidationResult.AskUser -> {
                         RelayStore.log("ASK_USER from ${src.displayName}: ${result.text.take(120)}")
-                        if (isAuto) stopAutoMode("ASK_USER", BatonState.STOPPED)
+                        if (isAuto) stopAutoMode("ASK_USER", BatonState.STOPPED, "${src.displayName} Needs You", result.text.take(160))
                         else {
                             RelayStore.transition(applicationContext, BatonState.STOPPED, "ASK_USER")
+                            BatonNotifier.alert(applicationContext, "${src.displayName} Needs You", result.text.take(160))
                             finishBusy("${src.displayName} needs YOU")
                         }
                     }
 
                     is ValidationResult.Stop -> {
                         RelayStore.log("STOP (${result.reason}) from ${src.displayName}")
-                        if (isAuto) stopAutoMode(result.reason, BatonState.STOPPED)
+                        if (isAuto) stopAutoMode(result.reason, BatonState.STOPPED, "Baton Stopped (${result.reason})", "Stopped on ${src.displayName}: ${result.reason}")
                         else {
                             RelayStore.transition(applicationContext, BatonState.STOPPED, result.reason)
+                            BatonNotifier.alert(applicationContext, "Baton Stopped (${result.reason})", "Stopped on ${src.displayName}: ${result.reason}")
                             finishBusy("Stopped: ${result.reason}")
                         }
                     }
@@ -493,8 +547,11 @@ class BatonAccessibilityService : AccessibilityService() {
                             turnId = nextTurn,
                             usedEnvelope = true,
                             onDelivered = { _, _ ->
-                                if (isAuto) stopAutoMode("HOLD:${result.reason}", BatonState.PAUSED)
-                                else finishBusy("HOLD (${result.reason}) — Tap Send")
+                                if (isAuto) stopAutoMode("HOLD:${result.reason}", BatonState.PAUSED, "Baton Hold (${result.reason})", "Review before tapping Send in ${dst.displayName}.")
+                                else {
+                                    BatonNotifier.alert(applicationContext, "Baton Hold (${result.reason})", "Review before tapping Send in ${dst.displayName}.")
+                                    finishBusy("HOLD (${result.reason}) — Tap Send")
+                                }
                             }
                         )
                     }
@@ -514,7 +571,12 @@ class BatonAccessibilityService : AccessibilityService() {
                                 usedEnvelope = true,
                                 onDelivered = { clicked, verified ->
                                     if (!clicked || !verified) {
-                                        stopAutoMode(if (!clicked) "REPAIR_SEND_FAILED" else "SEND_NOT_VERIFIED", BatonState.PAUSED)
+                                        stopAutoMode(
+                                            if (!clicked) "REPAIR_SEND_FAILED" else "SEND_NOT_VERIFIED",
+                                            BatonState.PAUSED,
+                                            "Baton Paused",
+                                            "Format repair could not be verified in ${src.displayName}."
+                                        )
                                     } else {
                                         waitForPeerCompletion(src, dst, fromRole, toRole, expected, session)
                                     }
@@ -523,7 +585,7 @@ class BatonAccessibilityService : AccessibilityService() {
                         } else {
                             val stopReason = if (RelayStore.repairAttemptsForTurn >= 1) "FORMAT_TWICE" else "FORMAT:${result.reason}"
                             RelayStore.log("STOP: $stopReason")
-                            if (isAuto) stopAutoMode(stopReason, BatonState.STOPPED)
+                            if (isAuto) stopAutoMode(stopReason, BatonState.STOPPED, "Baton Stopped ($stopReason)", "Format violation in ${src.displayName}.")
                             else {
                                 RelayStore.transition(applicationContext, BatonState.STOPPED, stopReason)
                                 finishBusy(stopReason)
@@ -548,7 +610,7 @@ class BatonAccessibilityService : AccessibilityService() {
                             usedEnvelope = true,
                             onDelivered = { clicked, verified ->
                                 if (!clicked) {
-                                    if (isAuto) stopAutoMode("SEND_NOT_CLICKED", BatonState.PAUSED)
+                                    if (isAuto) stopAutoMode("SEND_NOT_CLICKED", BatonState.PAUSED, "Baton Paused", "Send button not clicked in ${dst.displayName}.")
                                     else {
                                         RelayStore.transition(applicationContext, BatonState.PAUSED, "SEND_NOT_CLICKED")
                                         finishBusy("Pasted in ${dst.displayName} (tap Send)")
@@ -556,7 +618,7 @@ class BatonAccessibilityService : AccessibilityService() {
                                     return@deliverToApp
                                 }
                                 if (!verified) {
-                                    if (isAuto) stopAutoMode("SEND_NOT_VERIFIED", BatonState.PAUSED)
+                                    if (isAuto) stopAutoMode("SEND_NOT_VERIFIED", BatonState.PAUSED, "Baton Paused", "Message bubble not verified in ${dst.displayName}.")
                                     else {
                                         RelayStore.transition(applicationContext, BatonState.PAUSED, "SEND_NOT_VERIFIED")
                                         finishBusy("Send not verified in ${dst.displayName}")
@@ -569,7 +631,7 @@ class BatonAccessibilityService : AccessibilityService() {
                                     return@deliverToApp
                                 }
                                 if (nextTurn >= RelayStore.maxTurns) {
-                                    stopAutoMode("DONE_${nextTurn}/${RelayStore.maxTurns}", BatonState.STOPPED)
+                                    stopAutoMode("DONE_${nextTurn}/${RelayStore.maxTurns}", BatonState.STOPPED, "Baton Finished", "Completed ${nextTurn}/${RelayStore.maxTurns} turns.")
                                     return@deliverToApp
                                 }
                                 waitForPeerCompletion(dst, src, toRole, fromRole, nextTurn, session)
@@ -628,11 +690,11 @@ class BatonAccessibilityService : AccessibilityService() {
             return
         }
         if (poll >= GEN_MAX_POLLS) {
-            stopAutoMode("TIMEOUT", BatonState.PAUSED)
+            stopAutoMode("TIMEOUT", BatonState.PAUSED, "Baton Paused (Timeout)", "${activePeer.displayName} did not finish within 3 minutes.")
             return
         }
         if (!checkForeignWindow(activePeer, "poll")) {
-            stopAutoMode("FOREIGN_WINDOW", BatonState.PAUSED)
+            stopAutoMode("FOREIGN_WINDOW", BatonState.PAUSED, "Baton Paused", "Switched away from ${activePeer.displayName} during AUTO.")
             return
         }
 
@@ -922,7 +984,6 @@ class BatonAccessibilityService : AccessibilityService() {
                 return@postDelayed
             }
             val root1 = rootInActiveWindow
-            // Double-send prevention: if [BATON #<turnId> is already in the chat, don't re-send
             if (root1 != null && findHeaderAnchorBottomY(root1, turnId) != null) {
                 RelayStore.log("DOUBLE-SEND GUARD: [BATON #$turnId already visible in ${dst.displayName}; skipping re-send")
                 onDelivered(true, true)
@@ -976,7 +1037,6 @@ class BatonAccessibilityService : AccessibilityService() {
         onDelivered: (Boolean, Boolean) -> Unit
     ) {
         val root = rootInActiveWindow
-        // Double-send guard before every retry
         if (attempt > 0 && root != null && findHeaderAnchorBottomY(root, turnId) != null) {
             RelayStore.log("DOUBLE-SEND GUARD: [BATON #$turnId appeared during send poll; treating as verified")
             onDelivered(true, true)

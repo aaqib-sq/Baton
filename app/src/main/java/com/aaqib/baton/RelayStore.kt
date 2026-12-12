@@ -53,7 +53,7 @@ object RelayStore {
     @Volatile var sessionStartedAtMs: Long = 0L
     @Volatile var maxTurns: Int = 5
     @Volatile var lastPayload: String? = null
-    @Volatile var lastStatus: String = "Phase 3 Step B Ready"
+    @Volatile var lastStatus: String = "Phase 3 Ready"
 
     @Volatile var pendingClipboardCallback: ((String?) -> Unit)? = null
 
@@ -65,6 +65,7 @@ object RelayStore {
 
     var onOverlayVisibilityChanged: ((Boolean) -> Unit)? = null
     var onAutoStateChanged: ((Boolean) -> Unit)? = null
+    var onNotificationStopRequested: (() -> Unit)? = null
 
     private fun newSessionId(): String = UUID.randomUUID().toString().take(6)
 
@@ -94,13 +95,13 @@ object RelayStore {
             if (recentErrorHashes.size < 20) recentErrorHashes.addLast(it)
         }
 
-        // Never auto-resume after restart/process death
         if (loadedState.isActiveMidRun()) {
             state = BatonState.PAUSED
             pauseReason = "APP_RESTARTED"
             autoRunning = false
             saveState(context)
             log("STATE RESTORED -> PAUSED(APP_RESTARTED) [session=$sessionId, turn=$turnCounter/$maxTurns]")
+            BatonNotifier.alert(context, "Baton Paused", "App restarted mid-run (Turn $turnCounter/$maxTurns). Review before resuming.")
         } else {
             state = loadedState
             autoRunning = false
@@ -209,17 +210,17 @@ object RelayStore {
     @Synchronized
     fun buildLogReport(): String {
         val sb = StringBuilder()
-        sb.appendLine("=== BATON PHASE 3 STEP B ===")
+        sb.appendLine("=== BATON PHASE 3 STEP D ===")
         sb.appendLine("Session: $sessionId | State: ${state.name}${if (pauseReason != null) "($pauseReason)" else ""}")
         sb.appendLine("App A (ARCHITECT): ${AppProfiles.getAppA().displayName} [${AppProfiles.getAppA().launchPackage}]")
         sb.appendLine("App B (BUILDER):   ${AppProfiles.getAppB().displayName} [${AppProfiles.getAppB().launchPackage}]")
         sb.appendLine("Turns: $turnCounter / $maxTurns | Expected RE: $expectedReplyTurnId | Auto: $autoRunning")
         sb.appendLine()
         if (logs.isEmpty()) {
-            sb.appendLine("Step B: State machine + Disk persistence + Validator wired.")
-            sb.appendLine("1. Set App A = Gemini, App B = Muse.")
-            sb.appendLine("2. Tap AUTO or A->B / B->A.")
-            sb.appendLine("3. Tap APP -> Copy Log to share.")
+            sb.appendLine("Phase 3 Complete: Validator + State Machine + Anchor + FGS + Alerts.")
+            sb.appendLine("1. Grant Notifications & Battery exemption (Never sleeping apps).")
+            sb.appendLine("2. Set App A = Gemini, App B = Muse.")
+            sb.appendLine("3. Tap AUTO (or A->B / B->A) and review Copy Log.")
         } else {
             logs.forEach { sb.appendLine(it) }
         }

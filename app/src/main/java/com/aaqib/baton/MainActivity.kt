@@ -1,5 +1,6 @@
 package com.aaqib.baton
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -7,7 +8,10 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.Gravity
 import android.widget.Button
@@ -16,6 +20,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
 
 class MainActivity : AppCompatActivity() {
 
@@ -23,6 +28,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnAppA: Button
     private lateinit var btnAppB: Button
     private lateinit var btnTogglePill: Button
+    private lateinit var btnBattery: Button
     private lateinit var logText: TextView
 
     private val storeListener: () -> Unit = { runOnUiThread { refreshUi() } }
@@ -31,7 +37,14 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppProfiles.load(applicationContext)
+        BatonNotifier.ensureChannels(applicationContext)
         RelayStore.loadState(applicationContext)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !BatonNotifier.hasNotificationPermission(applicationContext)
+        ) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 101)
+        }
 
         val pkgInfo = packageManager.getPackageInfo(packageName, 0)
         val verName = pkgInfo.versionName ?: "0.1"
@@ -43,14 +56,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         val title = TextView(this).apply {
-            text = "Baton — Phase 3 (Step C)"
+            text = "Baton — Phase 3 (Step D)"
             textSize = 20f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#F5A623"))
         }
 
         val sub = TextView(this).apply {
-            text = "v$verName • Header Anchor + Send Verify + Foreign Window Guard"
+            text = "v$verName • FGS + Alerts + KeepScreenOn + Full Guard"
             textSize = 12f
             setTextColor(Color.parseColor("#9CA3AF"))
             setPadding(0, dp(2), 0, dp(10))
@@ -99,17 +112,21 @@ class MainActivity : AppCompatActivity() {
         val btnSettings = makeButton("Access", "#F5A623", "#0E1117") {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
+        btnBattery = makeButton("Battery", "#1F2937", "#FBBF24") {
+            openBatterySettings()
+        }
         btnTogglePill = makeButton("Hide", "#1F2937", "#F3F4F6") {
             RelayStore.toggleOverlay()
         }
         val btnCopyLog = makeButton("Copy Log", "#1F2937", "#F5A623") {
-            copyToClipboard("Baton Step C Log", RelayStore.buildLogReport(), "Log copied!")
+            copyToClipboard("Baton Step D Log", RelayStore.buildLogReport(), "Log copied!")
         }
         val btnClear = makeButton("Reset", "#1F2937", "#EF4444") {
             RelayStore.clearLogs(applicationContext)
         }
-        actionRow.addView(btnSettings, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
-        actionRow.addView(btnTogglePill, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f).apply { marginEnd = dp(4) })
+        actionRow.addView(btnSettings, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f).apply { marginEnd = dp(4) })
+        actionRow.addView(btnBattery, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f).apply { marginEnd = dp(4) })
+        actionRow.addView(btnTogglePill, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.7f).apply { marginEnd = dp(4) })
         actionRow.addView(btnCopyLog, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
         actionRow.addView(btnClear, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f))
 
@@ -138,6 +155,21 @@ class MainActivity : AppCompatActivity() {
         root.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
         setContentView(root)
+    }
+
+    private fun openBatterySettings() {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        if (pm.isIgnoringBatteryOptimizations(packageName)) {
+            Toast.makeText(this, "Battery already unrestricted!", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = Uri.parse("package:$packageName")
+            })
+        } catch (_: Exception) {
+            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        }
     }
 
     private fun copyToClipboard(label: String, text: String, toast: String) {
@@ -185,6 +217,8 @@ class MainActivity : AppCompatActivity() {
             setColor(Color.parseColor(if (active) "#0D281E" else "#2A1215"))
             cornerRadius = dp(10).toFloat()
         }
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        btnBattery.text = if (pm.isIgnoringBatteryOptimizations(packageName)) "Bat ✓" else "Battery"
         btnAppA.text = "A (Arch): ${AppProfiles.getAppA().displayName}"
         btnAppB.text = "B (Build): ${AppProfiles.getAppB().displayName}"
         btnTogglePill.text = if (RelayStore.overlayVisible) "Hide" else "Show"
