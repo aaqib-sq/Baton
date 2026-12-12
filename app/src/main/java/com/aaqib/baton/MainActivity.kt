@@ -43,14 +43,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         val title = TextView(this).apply {
-            text = "Baton — Phase 3 (Step B)"
+            text = "Baton — Phase 3 (Step C)"
             textSize = 20f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#F5A623"))
         }
 
         val sub = TextView(this).apply {
-            text = "v$verName • State Machine + Persistence + Validator"
+            text = "v$verName • Header Anchor + Send Verify + Foreign Window Guard"
             textSize = 12f
             setTextColor(Color.parseColor("#9CA3AF"))
             setPadding(0, dp(2), 0, dp(10))
@@ -103,7 +103,7 @@ class MainActivity : AppCompatActivity() {
             RelayStore.toggleOverlay()
         }
         val btnCopyLog = makeButton("Copy Log", "#1F2937", "#F5A623") {
-            copyToClipboard("Baton Step B Log", RelayStore.buildLogReport(), "Log copied!")
+            copyToClipboard("Baton Step C Log", RelayStore.buildLogReport(), "Log copied!")
         }
         val btnClear = makeButton("Reset", "#1F2937", "#EF4444") {
             RelayStore.clearLogs(applicationContext)
