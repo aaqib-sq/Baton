@@ -543,6 +543,13 @@ class BatonAccessibilityService : AccessibilityService() {
 
                 if (!isAuto && result is ValidationResult.FormatError && result.reason == "NO_ENVELOPE") {
                     val norm = Validator.normalize(rawText)
+                    if (method != "Copy+ClipHop" && norm.length < 15 && norm != "READY") {
+                        RelayStore.log("CAPTURE_TOO_SHORT ($method, ${norm.length} chars): refusing to send ${previewText(norm)}")
+                        RelayStore.transition(applicationContext, BatonState.PAUSED, "CAPTURE_TOO_SHORT")
+                        BatonNotifier.alert(applicationContext, "Baton Paused", "Captured only ${norm.length} chars from ${src.displayName}. Check Activity Log.")
+                        finishBusy("Capture too short (${norm.length} chars)")
+                        return@captureFromActiveApp
+                    }
                     val hash = norm.hashCode().toString()
                     RelayStore.log("MANUAL MODE: forwarding plain reply (${norm.length} chars, no envelope)")
                     result = ValidationResult.Forward(norm, MessageType.SPEC, hash, null)
@@ -997,7 +1004,13 @@ class BatonAccessibilityService : AccessibilityService() {
             inputRect.top > 0
         } else false
 
-        data class Cand(val node: AccessibilityNodeInfo, val bottomY: Int, val isMessageLevel: Boolean, val isCodeCopy: Boolean)
+        data class Cand(
+            val node: AccessibilityNodeInfo,
+            val bottomY: Int,
+            val isMessageLevel: Boolean,
+            val isCodeCopy: Boolean,
+            val summary: String
+        )
         val cands = mutableListOf<Cand>()
 
         fun walk(node: AccessibilityNodeInfo?, depth: Int) {
@@ -1013,7 +1026,7 @@ class BatonAccessibilityService : AccessibilityService() {
                     if (belowAnchor && aboveInput) {
                         val isCodeCopy = "code" in desc || "code" in txt || "code" in id
                         val isMsgAction = !isCodeCopy && ("message" in desc || "response" in desc || "content_actions" in id || desc == "copy" || txt == "copy")
-                        cands.add(Cand(node, r.bottom, isMsgAction, isCodeCopy))
+                        cands.add(Cand(node, r.bottom, isMsgAction, isCodeCopy, "y=${r.top}..${r.bottom} id=$id desc=$desc txt=$txt"))
                     }
                 }
             }
@@ -1026,9 +1039,32 @@ class BatonAccessibilityService : AccessibilityService() {
         val nonCodeCands = cands.filter { !it.isCodeCopy }
         if (nonCodeCands.isNotEmpty()) return nonCodeCands.maxByOrNull { it.bottomY }?.node
         if (cands.isNotEmpty()) {
-            RelayStore.log("CopyBtn: only code-copy button(s) found (${cands.size}); skipping to avoid partial capture")
+            RelayStore.log("CopyBtn: only code-copy button(s) found (${cands.size}): ${cands.joinToString(" | ") { it.summary }}")
         }
         return null
+    }
+
+    private fun dumpNodeDiagnostics(root: AccessibilityNodeInfo) {
+        val lines = mutableListOf<String>()
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 45 || lines.size >= 20) return
+            if (node.isVisibleToUser) {
+                val t = node.text?.toString()?.replace('\n', ' ')?.trim() ?: ""
+                val d = node.contentDescription?.toString()?.replace('\n', ' ')?.trim() ?: ""
+                val id = node.viewIdResourceName?.substringAfterLast('/') ?: ""
+                if (t.isNotEmpty() || d.length >= 4) {
+                    val r = Rect()
+                    node.getBoundsInScreen(r)
+                    val cls = node.className?.toString()?.substringAfterLast('.') ?: ""
+                    val tag = if (node.isClickable) "CLK" else if (node.isEditable) "EDT" else "TXT"
+                    lines.add("$tag $cls y=${r.top}..${r.bottom} x=${r.left}..${r.right} id=$id t=\"${t.take(40)}\" d=\"${d.take(40)}\"")
+                }
+            }
+            for (i in 0 until node.childCount) walk(node.getChild(i), depth + 1)
+        }
+        walk(root, 0)
+        RelayStore.log("NODE DUMP (${lines.size} visible):")
+        lines.forEach { RelayStore.log("  $it") }
     }
 
     private fun extractBottomMessageText(root: AccessibilityNodeInfo, anchorBottomY: Int?, logDetails: Boolean): String? {
@@ -1047,7 +1083,11 @@ class BatonAccessibilityService : AccessibilityService() {
         fun walk(node: AccessibilityNodeInfo?, depth: Int) {
             if (node == null || depth > 45) return
             if (node.isVisibleToUser && !node.isEditable) {
-                val t = node.text?.toString()?.trim() ?: ""
+                val rawTxt = node.text?.toString()?.trim() ?: ""
+                val rawDesc = if (rawTxt.isEmpty() && !node.isClickable) {
+                    node.contentDescription?.toString()?.trim() ?: ""
+                } else ""
+                val t = if (rawTxt.isNotEmpty()) rawTxt else if (rawDesc.length >= 15) rawDesc else ""
                 if (t.isNotEmpty()) {
                     val r = Rect()
                     node.getBoundsInScreen(r)
@@ -1067,7 +1107,10 @@ class BatonAccessibilityService : AccessibilityService() {
         walk(root, 0)
 
         if (cands.isEmpty()) {
-            if (logDetails) RelayStore.log("NodeRead: 0 valid candidates (anchorY=$anchorBottomY)")
+            if (logDetails) {
+                RelayStore.log("NodeRead: 0 valid candidates (anchorY=$anchorBottomY)")
+                dumpNodeDiagnostics(root)
+            }
             return null
         }
 
@@ -1101,13 +1144,19 @@ class BatonAccessibilityService : AccessibilityService() {
         }
 
         if (replyBlocks.isEmpty()) {
-            if (logDetails) RelayStore.log("NodeRead: 0 AI reply blocks found")
+            if (logDetails) {
+                RelayStore.log("NodeRead: 0 AI reply blocks found")
+                dumpNodeDiagnostics(root)
+            }
             return null
         }
 
         val merged = replyBlocks.joinToString("\n") { it.text }
         if (logDetails) {
             RelayStore.log("NodeRead merged ${replyBlocks.size} block(s), ${merged.length} chars (anchored=${anchorBottomY != null}); last=\"${replyBlocks.last().text.replace('\n', ' ').take(40)}\"")
+            if (merged.length < 25) {
+                dumpNodeDiagnostics(root)
+            }
         }
         return merged
     }
