@@ -17,7 +17,7 @@ sealed class ValidationResult {
     object Done : ValidationResult()
     data class AskUser(val text: String) : ValidationResult()
     data class FormatError(val reason: String) : ValidationResult()
-    data class Hold(val reason: String) : ValidationResult()
+    data class Hold(val reason: String, val payload: String) : ValidationResult()
     data class Stop(val reason: String) : ValidationResult()
 }
 
@@ -26,7 +26,7 @@ data class ValidationContext(
     val recentHashes: Set<String> = emptySet(),
     val recentErrorHashes: Set<String> = emptySet(),
     val lastPayload: String? = null,
-    val maxPayloadChars: Int = 12000
+    val maxPayloadChars: Int = 24000
 )
 
 object Validator {
@@ -68,8 +68,7 @@ object Validator {
         Regex("git\\s+push", RegexOption.IGNORE_CASE),
         Regex("force-push|--force", RegexOption.IGNORE_CASE),
         Regex("\\bkeystore\\b", RegexOption.IGNORE_CASE),
-        Regex("\\bpassword\\b", RegexOption.IGNORE_CASE),
-        Regex("https?://\\S+", RegexOption.IGNORE_CASE)
+        Regex("\\bpassword\\b", RegexOption.IGNORE_CASE)
     )
 
     private val CURLY_QUOTES = charArrayOf('\u201C', '\u201D', '\u2018', '\u2019')
@@ -163,7 +162,8 @@ object Validator {
             ?: return ValidationResult.FormatError("MISSING_RE")
         val echoedRe = reMatch.groupValues[1].toIntOrNull()
             ?: return ValidationResult.FormatError("INVALID_RE")
-        if (echoedRe != ctx.expectedRe) {
+        val reOk = if (ctx.expectedRe == 0) (echoedRe == 0 || echoedRe == 1) else (echoedRe == ctx.expectedRe)
+        if (!reOk) {
             return ValidationResult.Stop("STALE_OR_WRONG_BUBBLE")
         }
 
@@ -178,13 +178,13 @@ object Validator {
 
         // 6. Safety
         if (SECRET_PATTERNS.any { it.containsMatchIn(payload) }) {
-            return ValidationResult.Hold("SECRET")
+            return ValidationResult.Hold("SECRET", payload)
         }
         if (FLAG_PATTERNS.any { it.containsMatchIn(payload) }) {
-            return ValidationResult.Hold("FLAG")
+            return ValidationResult.Hold("FLAG", payload)
         }
         if (hasCurlyQuotesInCodeFence(payload)) {
-            return ValidationResult.Hold("CURLY_QUOTES")
+            return ValidationResult.Hold("CURLY_QUOTES", payload)
         }
 
         // 7. Loop guards
@@ -203,15 +203,15 @@ object Validator {
 
         val hasCode = payload.contains("```")
         val hasQuestion = payload.contains("?")
-        if (payload.length < 200 && !hasCode && msgType != MessageType.ERROR && !hasQuestion) {
-            return ValidationResult.Hold("PING_PONG")
+        if (payload.length < 60 && !hasCode && msgType != MessageType.ERROR && !hasQuestion) {
+            return ValidationResult.Hold("PING_PONG", payload)
         }
         if (!ctx.lastPayload.isNullOrBlank() && jaccardOverlap(payload, ctx.lastPayload) > 0.80) {
-            return ValidationResult.Hold("PING_PONG")
+            return ValidationResult.Hold("PING_PONG", payload)
         }
 
         if (payload.length > ctx.maxPayloadChars) {
-            return ValidationResult.Hold("TOO_LARGE")
+            return ValidationResult.Hold("TOO_LARGE", payload)
         }
 
         // 8. Forward

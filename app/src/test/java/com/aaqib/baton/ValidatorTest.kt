@@ -125,7 +125,8 @@ class ValidatorTest {
         """.trimIndent()
 
         val res = Validator.validate(input, ValidationContext(expectedRe = 2))
-        assertEquals(ValidationResult.Hold("FLAG"), res)
+        assertTrue(res is ValidationResult.Hold)
+        assertEquals("FLAG", (res as ValidationResult.Hold).reason)
     }
 
     @Test
@@ -174,7 +175,8 @@ class ValidatorTest {
         """.trimIndent()
 
         val res = Validator.validate(input, ValidationContext(expectedRe = 2))
-        assertEquals(ValidationResult.Hold("PING_PONG"), res)
+        assertTrue(res is ValidationResult.Hold)
+        assertEquals("PING_PONG", (res as ValidationResult.Hold).reason)
     }
 
     @Test
@@ -214,7 +216,8 @@ class ValidatorTest {
         """.trimIndent()
 
         val res = Validator.validate(input, ValidationContext(expectedRe = 1))
-        assertEquals(ValidationResult.Hold("CURLY_QUOTES"), res)
+        assertTrue(res is ValidationResult.Hold)
+        assertEquals("CURLY_QUOTES", (res as ValidationResult.Hold).reason)
     }
 
     @Test
@@ -227,5 +230,47 @@ class ValidatorTest {
 
         val res = Validator.validate(truncatedTop, ValidationContext(expectedRe = 1))
         assertEquals(ValidationResult.FormatError("MISSING_OPEN_MARKER"), res)
+    }
+
+    @Test
+    fun `16 first turn with expectedRe 0 accepts RE 1`() {
+        val input = """
+            [[TO_PEER]]
+            RE: 1
+            TYPE: SPEC
+            $longSpecBody
+            [[/TO_PEER]]
+        """.trimIndent()
+
+        val res = Validator.validate(input, ValidationContext(expectedRe = 0))
+        assertTrue(res is ValidationResult.Forward)
+    }
+
+    @Test
+    fun `17 url inside payload is forwarded without Hold FLAG`() {
+        val input = """
+            [[TO_PEER]]
+            RE: 1
+            TYPE: RESULT
+            CI build passed at https://github.com/aaqib-sq/Baton/actions/runs/12345 with all tests green.
+            [[/TO_PEER]]
+        """.trimIndent()
+
+        val res = Validator.validate(input, ValidationContext(expectedRe = 1))
+        assertTrue(res is ValidationResult.Forward)
+    }
+
+    @Test
+    fun `18 concise 80-char result is forwarded without Hold PING_PONG`() {
+        val input = """
+            [[TO_PEER]]
+            RE: 2
+            TYPE: RESULT
+            All 18 unit tests passed on CI and the APK built cleanly with no warnings.
+            [[/TO_PEER]]
+        """.trimIndent()
+
+        val res = Validator.validate(input, ValidationContext(expectedRe = 2))
+        assertTrue(res is ValidationResult.Forward)
     }
 }

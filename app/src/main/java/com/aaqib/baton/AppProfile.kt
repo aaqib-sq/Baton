@@ -70,13 +70,6 @@ object AppProfiles {
     }
 
     fun recordLearnedActivity(context: Context, packageName: String, className: String): Boolean {
-        val profile = all.firstOrNull { it.packageName == packageName } ?: return false
-        if (profile.key == "gemini") return false // Always launch Gemini via com.google.android.apps.bard
-        if (className.startsWith("android.") || className.startsWith("androidx.")) return false
-        if (profile.launchActivity == className) return false
-        profile.launchActivity = className
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString(PREFIX_ACT + profile.key, className).apply()
-        return true
+        return false
     }
 }

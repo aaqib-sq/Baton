@@ -34,7 +34,7 @@ class BatonAccessibilityService : AccessibilityService() {
     private var btnAuto: TextView? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var busy = false
-    private var autoSessionToken = 0
+    @Volatile private var activeOpToken = 0
     private var screenOffReceiverRegistered = false
 
     private val screenOffReceiver = object : BroadcastReceiver() {
@@ -52,12 +52,12 @@ class BatonAccessibilityService : AccessibilityService() {
             "file", "gallery", "emoji", "keyboard", "close", "cancel",
             "stop", "clear", "menu", "more", "model", "tool", "think", "search"
         )
-        private const val AUTO_COOLDOWN_MS = 8000L
+        private const val AUTO_COOLDOWN_MS = 6000L
         private const val GEN_POLL_INTERVAL_MS = 1200L
         private const val GEN_MAX_POLLS = 150
         private const val SEND_VERIFY_POLL_MS = 400L
         private const val SEND_VERIFY_MAX_POLLS = 8
-        private const val CLIP_HOP_TIMEOUT_MS = 1000L
+        private const val CLIP_HOP_TIMEOUT_MS = 1200L
     }
 
     override fun onServiceConnected() {
@@ -93,6 +93,16 @@ class BatonAccessibilityService : AccessibilityService() {
                 }
             }
         }
+        RelayStore.onManualHopRequested = { aToB ->
+            mainHandler.post {
+                if (RelayStore.autoRunning) stopAutoMode("Manual tap", BatonState.PAUSED)
+                if (aToB) {
+                    runRelayHop(AppProfiles.getAppA(), AppProfiles.getAppB(), "ARCHITECT", "BUILDER", isAuto = false)
+                } else {
+                    runRelayHop(AppProfiles.getAppB(), AppProfiles.getAppA(), "BUILDER", "ARCHITECT", isAuto = false)
+                }
+            }
+        }
         if (!screenOffReceiverRegistered) {
             registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
             screenOffReceiverRegistered = true
@@ -104,10 +114,7 @@ class BatonAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
-        val pkg = event.packageName?.toString() ?: return
-        val cls = event.className?.toString() ?: return
-        AppProfiles.recordLearnedActivity(applicationContext, pkg, cls)
+        // Intentionally lightweight; window state is queried directly during relay hops.
     }
 
     override fun onInterrupt() {}
@@ -121,6 +128,7 @@ class BatonAccessibilityService : AccessibilityService() {
         RelayStore.onAutoStateChanged = null
         RelayStore.onNotificationStopRequested = null
         RelayStore.onAutoActionRequested = null
+        RelayStore.onManualHopRequested = null
         RelayStore.notifyListeners()
         return super.onUnbind(intent)
     }
@@ -134,6 +142,7 @@ class BatonAccessibilityService : AccessibilityService() {
         RelayStore.onAutoStateChanged = null
         RelayStore.onNotificationStopRequested = null
         RelayStore.onAutoActionRequested = null
+        RelayStore.onManualHopRequested = null
         RelayStore.notifyListeners()
         super.onDestroy()
     }
@@ -336,6 +345,15 @@ class BatonAccessibilityService : AccessibilityService() {
         mainHandler.post { RelayStore.notifyListeners() }
     }
 
+    private fun isOpAlive(opToken: Int, isAuto: Boolean): Boolean {
+        return opToken == activeOpToken && (!isAuto || RelayStore.autoRunning)
+    }
+
+    private fun previewText(text: String): String {
+        val clean = text.replace('\n', ' ').replace(Regex("\\s+"), " ").trim()
+        return if (clean.length <= 100) "\"$clean\"" else "\"${clean.take(50)} ... ${clean.takeLast(45)}\""
+    }
+
     private fun startAutoLoop() {
         if (busy) {
             updateStatus("Busy...")
@@ -356,13 +374,13 @@ class BatonAccessibilityService : AccessibilityService() {
             updateStatus("15m limit reached (Reset)")
             return
         }
-        autoSessionToken++
+        activeOpToken++
         RelayStore.setAuto(true)
 
         val currentPkg = rootInActiveWindow?.packageName?.toString()
         val appA = AppProfiles.getAppA()
         val appB = AppProfiles.getAppB()
-        val startFromB = currentPkg == appB.packageName
+        val startFromB = currentPkg == appB.packageName || currentPkg == appB.launchPackage
 
         if (startFromB) {
             RelayStore.log("AUTO START: ${appB.displayName} (BUILDER) -> ${appA.displayName} (ARCHITECT)")
@@ -379,7 +397,9 @@ class BatonAccessibilityService : AccessibilityService() {
         notifyTitle: String? = null,
         notifyBody: String? = null
     ) {
-        autoSessionToken++
+        activeOpToken++
+        mainHandler.removeCallbacksAndMessages(null)
+        RelayStore.pendingClipboardCallback = null
         val wasAuto = RelayStore.autoRunning
         if (wasAuto) {
             RelayStore.log("${targetState.name}: $reason")
@@ -437,42 +457,29 @@ class BatonAccessibilityService : AccessibilityService() {
 
     private fun launchProfile(profile: AppProfile): Boolean {
         val flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-        if (profile.launchPackage != profile.packageName) {
-            val bardIntent = packageManager.getLaunchIntentForPackage(profile.launchPackage)
-            if (bardIntent != null) {
-                bardIntent.addFlags(flags)
-                try {
-                    startActivity(bardIntent)
-                    RelayStore.log("LAUNCH ${profile.displayName} via ${profile.launchPackage}")
-                    return true
-                } catch (e: Exception) {
-                    RelayStore.log("LAUNCH FAIL (${profile.launchPackage}): ${e.message}")
-                }
+        val primary = packageManager.getLaunchIntentForPackage(profile.launchPackage)
+        if (primary != null) {
+            primary.addFlags(flags)
+            try {
+                startActivity(primary)
+                RelayStore.log("LAUNCH ${profile.displayName} (${profile.launchPackage})")
+                return true
+            } catch (e: Exception) {
+                RelayStore.log("LAUNCH FAIL (${profile.launchPackage}): ${e.message}")
             }
         }
 
-        val learned = profile.launchActivity
-        if (!learned.isNullOrBlank()) {
-            try {
-                val explicit = Intent().apply {
-                    component = ComponentName(profile.packageName, learned)
-                    addFlags(flags)
+        if (profile.packageName != profile.launchPackage) {
+            val fallback = packageManager.getLaunchIntentForPackage(profile.packageName)
+            if (fallback != null) {
+                fallback.addFlags(flags)
+                try {
+                    startActivity(fallback)
+                    RelayStore.log("LAUNCH ${profile.displayName} (${profile.packageName})")
+                    return true
+                } catch (e: Exception) {
+                    RelayStore.log("LAUNCH FAIL (${profile.packageName}): ${e.message}")
                 }
-                startActivity(explicit)
-                RelayStore.log("LAUNCH ${profile.displayName} via $learned")
-                return true
-            } catch (_: Exception) {}
-        }
-
-        val fallback = packageManager.getLaunchIntentForPackage(profile.packageName)
-        if (fallback != null) {
-            fallback.addFlags(flags)
-            try {
-                startActivity(fallback)
-                RelayStore.log("LAUNCH ${profile.displayName} via package")
-                return true
-            } catch (e: Exception) {
-                RelayStore.log("LAUNCH FAIL (${profile.displayName}): ${e.message}")
             }
         }
         return false
@@ -485,7 +492,6 @@ class BatonAccessibilityService : AccessibilityService() {
         toRole: String,
         isAuto: Boolean
     ) {
-        val session = autoSessionToken
         if (busy) {
             updateStatus("Busy...")
             return
@@ -499,26 +505,16 @@ class BatonAccessibilityService : AccessibilityService() {
             return
         }
 
+        val opToken = ++activeOpToken
         RelayStore.ensureSessionStarted(applicationContext)
         busy = true
         updateStatus("Capturing ${src.displayName}...")
         RelayStore.log("--- HOP: ${src.displayName} ($fromRole) -> ${dst.displayName} ($toRole) ---")
 
-        val delayBeforeCapture = if (isExpectedForeground(src)) {
-            120L
-        } else {
-            if (!launchProfile(src)) {
-                if (isAuto) stopAutoMode("CANNOT_OPEN_${src.displayName}", BatonState.PAUSED, "Baton Paused", "Cannot open ${src.displayName}.")
-                else finishBusy("Cannot open ${src.displayName}")
-                return
-            }
-            750L
-        }
-
-        mainHandler.postDelayed({
-            if (isAuto && (!RelayStore.autoRunning || session != autoSessionToken)) {
+        fun beginCapture() {
+            if (!isOpAlive(opToken, isAuto)) {
                 busy = false
-                return@postDelayed
+                return
             }
             if (!checkForeignWindow(src, "capture")) {
                 if (isAuto) stopAutoMode("FOREIGN_WINDOW", BatonState.PAUSED, "Baton Paused", "Unexpected window appeared instead of ${src.displayName}.")
@@ -526,26 +522,29 @@ class BatonAccessibilityService : AccessibilityService() {
                     RelayStore.transition(applicationContext, BatonState.PAUSED, "FOREIGN_WINDOW")
                     finishBusy("Paused: wrong window")
                 }
-                return@postDelayed
+                return
             }
 
-            captureFromActiveApp(src, RelayStore.expectedReplyTurnId, isAuto) { rawText, method ->
+            captureFromActiveApp(src, RelayStore.expectedReplyTurnId, isAuto, opToken) { rawText, method ->
+                if (!isOpAlive(opToken, isAuto)) {
+                    busy = false
+                    return@captureFromActiveApp
+                }
                 if (rawText.isNullOrBlank()) {
                     if (isAuto) stopAutoMode("CAPTURE_FAILED", BatonState.PAUSED, "Baton Paused", "Could not capture reply from ${src.displayName}.")
                     else finishBusy("Capture failed in ${src.displayName}")
                     return@captureFromActiveApp
                 }
-                RelayStore.log("CAPTURED ${rawText.length} chars via $method")
+                RelayStore.log("CAPTURED ${rawText.length} chars via $method: ${previewText(rawText)}")
                 RelayStore.transition(applicationContext, BatonState.CAPTURED)
 
                 val ctx = RelayStore.validationContext()
                 var result = Validator.validate(rawText, ctx)
 
-                if (!isAuto && RelayStore.expectedReplyTurnId == 0 &&
-                    result is ValidationResult.FormatError && result.reason == "NO_ENVELOPE"
-                ) {
+                if (!isAuto && result is ValidationResult.FormatError && result.reason == "NO_ENVELOPE") {
                     val norm = Validator.normalize(rawText)
                     val hash = norm.hashCode().toString()
+                    RelayStore.log("MANUAL MODE: forwarding plain reply (${norm.length} chars, no envelope)")
                     result = ValidationResult.Forward(norm, MessageType.SPEC, hash, null)
                 }
 
@@ -581,11 +580,11 @@ class BatonAccessibilityService : AccessibilityService() {
                     }
 
                     is ValidationResult.Hold -> {
-                        RelayStore.log("HOLD (${result.reason}) — pasting WITHOUT auto-send")
+                        RelayStore.log("HOLD (${result.reason}) — pasting ${result.payload.length} chars WITHOUT auto-send")
                         RelayStore.turnCounter++
                         val nextTurn = RelayStore.turnCounter
                         RelayStore.expectedReplyTurnId = nextTurn
-                        val wrapped = EnvelopeParser.wrapOutgoing(nextTurn, fromRole, toRole, RelayStore.maxTurns, "[HOLD: ${result.reason} — review before sending]")
+                        val wrapped = EnvelopeParser.wrapOutgoing(nextTurn, fromRole, toRole, RelayStore.maxTurns, result.payload)
                         RelayStore.transition(applicationContext, BatonState.PAUSED, "HOLD:${result.reason}")
                         deliverToApp(
                             dst = dst,
@@ -593,7 +592,10 @@ class BatonAccessibilityService : AccessibilityService() {
                             autoClickSend = false,
                             turnId = nextTurn,
                             usedEnvelope = true,
+                            isAuto = isAuto,
+                            opToken = opToken,
                             onDelivered = { _, _ ->
+                                if (!isOpAlive(opToken, false)) return@deliverToApp
                                 if (isAuto) stopAutoMode("HOLD:${result.reason}", BatonState.PAUSED, "Baton Hold (${result.reason})", "Review before tapping Send in ${dst.displayName}.")
                                 else {
                                     BatonNotifier.alert(applicationContext, "Baton Hold (${result.reason})", "Review before tapping Send in ${dst.displayName}.")
@@ -616,7 +618,13 @@ class BatonAccessibilityService : AccessibilityService() {
                                 autoClickSend = true,
                                 turnId = expected,
                                 usedEnvelope = true,
+                                isAuto = isAuto,
+                                opToken = opToken,
                                 onDelivered = { clicked, verified ->
+                                    if (!isOpAlive(opToken, isAuto)) {
+                                        busy = false
+                                        return@deliverToApp
+                                    }
                                     if (!clicked || !verified) {
                                         stopAutoMode(
                                             if (!clicked) "REPAIR_SEND_FAILED" else "SEND_NOT_VERIFIED",
@@ -625,7 +633,7 @@ class BatonAccessibilityService : AccessibilityService() {
                                             "Format repair could not be verified in ${src.displayName}."
                                         )
                                     } else {
-                                        waitForPeerCompletion(src, dst, fromRole, toRole, expected, session)
+                                        waitForPeerCompletion(src, dst, fromRole, toRole, expected, opToken)
                                     }
                                 }
                             )
@@ -648,6 +656,7 @@ class BatonAccessibilityService : AccessibilityService() {
                         RelayStore.expectedReplyTurnId = nextTurn
                         val wrapped = EnvelopeParser.wrapOutgoing(nextTurn, fromRole, toRole, RelayStore.maxTurns, result.payload)
                         RelayStore.recordForwarded(applicationContext, result.payload, result.payloadHash, result.normalizedErrorHash)
+                        RelayStore.log("SENDING #$nextTurn (${result.type}) -> ${dst.displayName}: ${result.payload.length} payload chars (${wrapped.length} total)")
 
                         deliverToApp(
                             dst = dst,
@@ -655,7 +664,13 @@ class BatonAccessibilityService : AccessibilityService() {
                             autoClickSend = true,
                             turnId = nextTurn,
                             usedEnvelope = true,
+                            isAuto = isAuto,
+                            opToken = opToken,
                             onDelivered = { clicked, verified ->
+                                if (!isOpAlive(opToken, isAuto)) {
+                                    busy = false
+                                    return@deliverToApp
+                                }
                                 if (!clicked) {
                                     if (isAuto) stopAutoMode("SEND_NOT_CLICKED", BatonState.PAUSED, "Baton Paused", "Send button not clicked in ${dst.displayName}.")
                                     else {
@@ -681,13 +696,38 @@ class BatonAccessibilityService : AccessibilityService() {
                                     stopAutoMode("DONE_${nextTurn}/${RelayStore.maxTurns}", BatonState.STOPPED, "Baton Finished", "Completed ${nextTurn}/${RelayStore.maxTurns} turns.")
                                     return@deliverToApp
                                 }
-                                waitForPeerCompletion(dst, src, toRole, fromRole, nextTurn, session)
+                                waitForPeerCompletion(dst, src, toRole, fromRole, nextTurn, opToken)
                             }
                         )
                     }
                 }
             }
-        }, delayBeforeCapture)
+        }
+
+        if (isExpectedForeground(src)) {
+            mainHandler.postDelayed({ beginCapture() }, 120L)
+        } else {
+            if (!launchProfile(src)) {
+                if (isAuto) stopAutoMode("CANNOT_OPEN_${src.displayName}", BatonState.PAUSED, "Baton Paused", "Cannot open ${src.displayName}.")
+                else finishBusy("Cannot open ${src.displayName}")
+                return
+            }
+            waitForForegroundWindow(src, opToken, isAuto, attempt = 0) { ready ->
+                if (!isOpAlive(opToken, isAuto)) {
+                    busy = false
+                    return@waitForForegroundWindow
+                }
+                if (!ready) {
+                    if (isAuto) stopAutoMode("FOREIGN_WINDOW", BatonState.PAUSED, "Baton Paused", "Could not switch to ${src.displayName}.")
+                    else {
+                        RelayStore.transition(applicationContext, BatonState.PAUSED, "FOREIGN_WINDOW")
+                        finishBusy("Paused: wrong window")
+                    }
+                    return@waitForForegroundWindow
+                }
+                mainHandler.postDelayed({ beginCapture() }, 250L)
+            }
+        }
     }
 
     private fun waitForPeerCompletion(
@@ -696,8 +736,12 @@ class BatonAccessibilityService : AccessibilityService() {
         fromRole: String,
         toRole: String,
         turnId: Int,
-        session: Int
+        opToken: Int
     ) {
+        if (!isOpAlive(opToken, isAuto = true)) {
+            busy = false
+            return
+        }
         RelayStore.transition(applicationContext, BatonState.GENERATING, activePeer.displayName)
         updateStatus("Waiting ${activePeer.displayName} (#$turnId)...")
         RelayStore.log("AUTO WAIT: Watching ${activePeer.displayName} for reply #$turnId...")
@@ -708,12 +752,12 @@ class BatonAccessibilityService : AccessibilityService() {
                 fromRole = fromRole,
                 toRole = toRole,
                 turnId = turnId,
-                session = session,
+                opToken = opToken,
                 poll = 0,
                 lastSample = null,
                 stableCount = 0
             )
-        }, 3500L)
+        }, 3000L)
     }
 
     private fun hasClosingMarkerAtEnd(text: String): Boolean {
@@ -727,12 +771,12 @@ class BatonAccessibilityService : AccessibilityService() {
         fromRole: String,
         toRole: String,
         turnId: Int,
-        session: Int,
+        opToken: Int,
         poll: Int,
         lastSample: String?,
         stableCount: Int
     ) {
-        if (!RelayStore.autoRunning || session != autoSessionToken) {
+        if (!isOpAlive(opToken, isAuto = true)) {
             busy = false
             return
         }
@@ -751,7 +795,7 @@ class BatonAccessibilityService : AccessibilityService() {
             if (poll % 2 == 1) scrollChatToBottom(root!!)
             updateStatus("${activePeer.displayName} typing... (${poll + 1})")
             mainHandler.postDelayed({
-                pollPeerCompletion(activePeer, nextTarget, fromRole, toRole, turnId, session, poll + 1, null, 0)
+                pollPeerCompletion(activePeer, nextTarget, fromRole, toRole, turnId, opToken, poll + 1, null, 0)
             }, GEN_POLL_INTERVAL_MS)
             return
         }
@@ -763,7 +807,6 @@ class BatonAccessibilityService : AccessibilityService() {
         val hasClosingMarker = sample != null && hasClosingMarkerAtEnd(sample)
         var scrolledNow = false
         if (root != null && !hasClosingMarker) {
-            // Smart multi-step auto-scroll until closing marker or bottom is reached
             if (scrollChatToBottom(root, maxSteps = 2)) {
                 scrolledNow = true
                 RelayStore.log("AUTO SCROLL down in ${activePeer.displayName} (poll=${poll + 1})")
@@ -779,21 +822,21 @@ class BatonAccessibilityService : AccessibilityService() {
                 RelayStore.log("AUTO READY (#$turnId): ${activePeer.displayName} stabilized (${sample.length} chars, marker=$hasClosingMarker, anchored=${anchorY != null}); cooling down ${AUTO_COOLDOWN_MS / 1000}s")
                 busy = false
                 mainHandler.postDelayed({
-                    if (!RelayStore.autoRunning || session != autoSessionToken) return@postDelayed
+                    if (!isOpAlive(opToken, isAuto = true)) return@postDelayed
                     runRelayHop(activePeer, nextTarget, fromRole, toRole, isAuto = true)
                 }, AUTO_COOLDOWN_MS)
                 return
             } else {
                 updateStatus("Checking ${activePeer.displayName} stability...")
                 mainHandler.postDelayed({
-                    pollPeerCompletion(activePeer, nextTarget, fromRole, toRole, turnId, session, poll + 1, sample, newStable)
+                    pollPeerCompletion(activePeer, nextTarget, fromRole, toRole, turnId, opToken, poll + 1, sample, newStable)
                 }, GEN_POLL_INTERVAL_MS)
                 return
             }
         }
 
         mainHandler.postDelayed({
-            pollPeerCompletion(activePeer, nextTarget, fromRole, toRole, turnId, session, poll + 1, lastSample, 0)
+            pollPeerCompletion(activePeer, nextTarget, fromRole, toRole, turnId, opToken, poll + 1, lastSample, 0)
         }, GEN_POLL_INTERVAL_MS)
     }
 
@@ -843,7 +886,35 @@ class BatonAccessibilityService : AccessibilityService() {
         return found
     }
 
-    private fun captureFromActiveApp(src: AppProfile, expectedTurnId: Int, isAuto: Boolean, onDone: (String?, String) -> Unit) {
+    private fun collectNodeLabels(node: AccessibilityNodeInfo, maxDepth: Int = 2): Triple<String, String, String> {
+        val ids = StringBuilder()
+        val descs = StringBuilder()
+        val txts = StringBuilder()
+        fun walk(n: AccessibilityNodeInfo?, depth: Int) {
+            if (n == null || depth > maxDepth) return
+            n.viewIdResourceName?.substringAfterLast('/')?.lowercase()?.let {
+                if (it.isNotEmpty()) ids.append(' ').append(it)
+            }
+            n.contentDescription?.toString()?.lowercase()?.let {
+                if (it.isNotEmpty()) descs.append(' ').append(it)
+            }
+            n.text?.toString()?.lowercase()?.let {
+                if (it.isNotEmpty()) txts.append(' ').append(it)
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+        }
+        walk(node, 0)
+        return Triple(ids.toString().trim(), descs.toString().trim(), txts.toString().trim())
+    }
+
+    private fun captureFromActiveApp(
+        src: AppProfile,
+        expectedTurnId: Int,
+        isAuto: Boolean,
+        opToken: Int,
+        onDone: (String?, String) -> Unit
+    ) {
+        if (!isOpAlive(opToken, isAuto)) return
         val root = rootInActiveWindow
         if (root == null) {
             RelayStore.log("Capture error: rootInActiveWindow is null")
@@ -864,7 +935,7 @@ class BatonAccessibilityService : AccessibilityService() {
 
         val copyBtn = findBottomMessageCopyButton(root, anchorY)
         if (copyBtn != null) {
-            attemptCopyWithRetry(src, root, copyBtn, anchorY, attempt = 1, onDone = onDone)
+            attemptCopyWithRetry(src, root, copyBtn, anchorY, attempt = 1, isAuto = isAuto, opToken = opToken, onDone = onDone)
         } else {
             RelayStore.log("No Copy button below anchor in ${src.displayName}; reading anchored nodes")
             val text = extractBottomMessageText(root, anchorY, logDetails = true)
@@ -878,8 +949,11 @@ class BatonAccessibilityService : AccessibilityService() {
         copyBtn: AccessibilityNodeInfo,
         anchorY: Int?,
         attempt: Int,
+        isAuto: Boolean,
+        opToken: Int,
         onDone: (String?, String) -> Unit
     ) {
+        if (!isOpAlive(opToken, isAuto)) return
         val nonce = "__BATON_NONCE_${System.currentTimeMillis()}__"
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("baton_nonce", nonce))
@@ -888,39 +962,58 @@ class BatonAccessibilityService : AccessibilityService() {
         RelayStore.log("Clicked Copy btn (try=$attempt, ok=$clicked, desc=${copyBtn.contentDescription}, id=${copyBtn.viewIdResourceName?.substringAfterLast('/')})")
 
         mainHandler.postDelayed({
-            readClipboardViaHopWithTimeout { clipText ->
+            if (!isOpAlive(opToken, isAuto)) return@postDelayed
+            readClipboardViaHopWithTimeout(opToken, isAuto) { clipText ->
+                if (!isOpAlive(opToken, isAuto)) return@readClipboardViaHopWithTimeout
                 if (!clipText.isNullOrBlank() && clipText != nonce) {
                     onDone(clipText, "Copy+ClipHop")
                 } else if (attempt == 1) {
-                    RelayStore.log("Copy+ClipHop try=1 returned nonce/empty; retrying once")
-                    attemptCopyWithRetry(src, root, copyBtn, anchorY, attempt = 2, onDone = onDone)
+                    RelayStore.log("Copy+ClipHop try=1 returned nonce/empty; waiting for window & retrying once")
+                    mainHandler.postDelayed({
+                        if (!isOpAlive(opToken, isAuto)) return@postDelayed
+                        val freshRoot = rootInActiveWindow ?: root
+                        val freshAnchorY = findHeaderAnchorBottomY(freshRoot, RelayStore.expectedReplyTurnId) ?: anchorY
+                        val freshCopyBtn = findBottomMessageCopyButton(freshRoot, freshAnchorY) ?: copyBtn
+                        attemptCopyWithRetry(src, freshRoot, freshCopyBtn, freshAnchorY, attempt = 2, isAuto = isAuto, opToken = opToken, onDone = onDone)
+                    }, 350L)
                 } else {
                     RelayStore.log("Copy+ClipHop failed twice; falling back to node read")
-                    val fallback = extractBottomMessageText(rootInActiveWindow ?: root, anchorY, logDetails = true)
-                    onDone(fallback, "NodeFallback")
+                    mainHandler.postDelayed({
+                        if (!isOpAlive(opToken, isAuto)) return@postDelayed
+                        val freshRoot = rootInActiveWindow ?: root
+                        val fallback = extractBottomMessageText(freshRoot, anchorY, logDetails = true)
+                        onDone(fallback, "NodeFallback")
+                    }, 300L)
                 }
             }
-        }, 300)
+        }, 450L)
     }
 
     private fun findBottomMessageCopyButton(root: AccessibilityNodeInfo, anchorBottomY: Int?): AccessibilityNodeInfo? {
-        data class Cand(val node: AccessibilityNodeInfo, val bottomY: Int, val isMessageLevel: Boolean)
+        val inputNode = findEditableNode(root)
+        val inputRect = Rect()
+        val hasInputBounds = if (inputNode != null) {
+            inputNode.getBoundsInScreen(inputRect)
+            inputRect.top > 0
+        } else false
+
+        data class Cand(val node: AccessibilityNodeInfo, val bottomY: Int, val isMessageLevel: Boolean, val isCodeCopy: Boolean)
         val cands = mutableListOf<Cand>()
 
         fun walk(node: AccessibilityNodeInfo?, depth: Int) {
             if (node == null || depth > 45) return
             if (node.isVisibleToUser && node.isClickable) {
-                val id = node.viewIdResourceName?.substringAfterLast('/')?.lowercase() ?: ""
-                val desc = node.contentDescription?.toString()?.lowercase() ?: ""
-                val txt = node.text?.toString()?.lowercase() ?: ""
+                val (id, desc, txt) = collectNodeLabels(node, maxDepth = 2)
                 val isCopy = "copy" in desc || "copy" in txt || "copy" in id
                 if (isCopy) {
                     val r = Rect()
                     node.getBoundsInScreen(r)
-                    if (anchorBottomY == null || r.top >= anchorBottomY) {
+                    val belowAnchor = anchorBottomY == null || r.top >= anchorBottomY
+                    val aboveInput = !hasInputBounds || r.bottom <= (inputRect.top - dp(2))
+                    if (belowAnchor && aboveInput) {
                         val isCodeCopy = "code" in desc || "code" in txt || "code" in id
-                        val isMsgAction = !isCodeCopy && ("message" in desc || "response" in desc || "content_actions" in id || desc == "copy")
-                        cands.add(Cand(node, r.bottom, isMsgAction))
+                        val isMsgAction = !isCodeCopy && ("message" in desc || "response" in desc || "content_actions" in id || desc == "copy" || txt == "copy")
+                        cands.add(Cand(node, r.bottom, isMsgAction, isCodeCopy))
                     }
                 }
             }
@@ -929,8 +1022,13 @@ class BatonAccessibilityService : AccessibilityService() {
         walk(root, 0)
 
         val msgCands = cands.filter { it.isMessageLevel }
-        val pool = if (msgCands.isNotEmpty()) msgCands else cands
-        return pool.maxByOrNull { it.bottomY }?.node
+        if (msgCands.isNotEmpty()) return msgCands.maxByOrNull { it.bottomY }?.node
+        val nonCodeCands = cands.filter { !it.isCodeCopy }
+        if (nonCodeCands.isNotEmpty()) return nonCodeCands.maxByOrNull { it.bottomY }?.node
+        if (cands.isNotEmpty()) {
+            RelayStore.log("CopyBtn: only code-copy button(s) found (${cands.size}); skipping to avoid partial capture")
+        }
+        return null
     }
 
     private fun extractBottomMessageText(root: AccessibilityNodeInfo, anchorBottomY: Int?, logDetails: Boolean): String? {
@@ -950,7 +1048,7 @@ class BatonAccessibilityService : AccessibilityService() {
             if (node == null || depth > 45) return
             if (node.isVisibleToUser && !node.isEditable) {
                 val t = node.text?.toString()?.trim() ?: ""
-                if (t.length >= 4) {
+                if (t.isNotEmpty()) {
                     val r = Rect()
                     node.getBoundsInScreen(r)
                     val belowAnchor = anchorBottomY == null || r.top >= (anchorBottomY - dp(2))
@@ -1014,12 +1112,14 @@ class BatonAccessibilityService : AccessibilityService() {
         return merged
     }
 
-    private fun readClipboardViaHopWithTimeout(onResult: (String?) -> Unit) {
+    private fun readClipboardViaHopWithTimeout(opToken: Int, isAuto: Boolean, onResult: (String?) -> Unit) {
+        if (!isOpAlive(opToken, isAuto)) return
         var settled = false
         val timeoutRunnable = Runnable {
             if (!settled) {
                 settled = true
                 RelayStore.pendingClipboardCallback = null
+                if (!isOpAlive(opToken, isAuto)) return@Runnable
                 RelayStore.log("ClipboardHop timed out (${CLIP_HOP_TIMEOUT_MS}ms)")
                 onResult(null)
             }
@@ -1029,6 +1129,7 @@ class BatonAccessibilityService : AccessibilityService() {
                 if (!settled) {
                     settled = true
                     mainHandler.removeCallbacks(timeoutRunnable)
+                    if (!isOpAlive(opToken, isAuto)) return@post
                     onResult(text)
                 }
             }
@@ -1044,25 +1145,33 @@ class BatonAccessibilityService : AccessibilityService() {
                 settled = true
                 mainHandler.removeCallbacks(timeoutRunnable)
                 RelayStore.pendingClipboardCallback = null
+                if (!isOpAlive(opToken, isAuto)) return
                 RelayStore.log("ClipboardHop launch error: ${e.message}")
                 onResult(null)
             }
         }
     }
 
-    private fun waitForForegroundWindow(expected: AppProfile, attempt: Int, onReady: (Boolean) -> Unit) {
+    private fun waitForForegroundWindow(
+        expected: AppProfile,
+        opToken: Int,
+        isAuto: Boolean,
+        attempt: Int,
+        onReady: (Boolean) -> Unit
+    ) {
+        if (!isOpAlive(opToken, isAuto)) return
         val actualPkg = rootInActiveWindow?.packageName?.toString()
         if (actualPkg == expected.packageName || actualPkg == expected.launchPackage) {
             onReady(true)
             return
         }
-        if (attempt >= 10) { // ~2.5s max wait for app switch transition
-            RelayStore.log("FOREIGN_WINDOW at deliver: expected=${expected.packageName}, got=${actualPkg ?: "null"}")
+        if (attempt >= 14) { // ~3.5s max wait for app switch transition
+            RelayStore.log("FOREIGN_WINDOW: expected=${expected.packageName}, got=${actualPkg ?: "null"}")
             onReady(false)
             return
         }
         mainHandler.postDelayed({
-            waitForForegroundWindow(expected, attempt + 1, onReady)
+            waitForForegroundWindow(expected, opToken, isAuto, attempt + 1, onReady)
         }, 250L)
     }
 
@@ -1072,15 +1181,19 @@ class BatonAccessibilityService : AccessibilityService() {
         autoClickSend: Boolean,
         turnId: Int,
         usedEnvelope: Boolean,
+        isAuto: Boolean,
+        opToken: Int,
         onDelivered: (Boolean, Boolean) -> Unit
     ) {
+        if (!isOpAlive(opToken, isAuto)) return
         updateStatus("Switching -> ${dst.displayName}...")
         if (!launchProfile(dst)) {
             onDelivered(false, false)
             return
         }
 
-        waitForForegroundWindow(dst, attempt = 0) { ready ->
+        waitForForegroundWindow(dst, opToken, isAuto, attempt = 0) { ready ->
+            if (!isOpAlive(opToken, isAuto)) return@waitForForegroundWindow
             if (!ready) {
                 onDelivered(false, false)
                 return@waitForForegroundWindow
@@ -1094,10 +1207,12 @@ class BatonAccessibilityService : AccessibilityService() {
             }
 
             fun proceedWithInput(rootReady: AccessibilityNodeInfo, input1: AccessibilityNodeInfo) {
+                if (!isOpAlive(opToken, isAuto)) return
                 input1.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 input1.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
 
                 mainHandler.postDelayed({
+                    if (!isOpAlive(opToken, isAuto)) return@postDelayed
                     val root2 = rootInActiveWindow ?: rootReady
                     val freshInput = findEditableNode(root2) ?: input1
                     val args = Bundle().apply {
@@ -1121,23 +1236,24 @@ class BatonAccessibilityService : AccessibilityService() {
                         return@postDelayed
                     }
 
-                    pollAndClickSend(dst, turnId, usedEnvelope, verifyPrefix, attempt = 0, onDelivered = onDelivered)
-                }, 350)
+                    pollAndClickSend(dst, turnId, usedEnvelope, verifyPrefix, isAuto, opToken, attempt = 0, onDelivered = onDelivered)
+                }, 350L)
             }
 
             fun pollInput(attempt: Int) {
+                if (!isOpAlive(opToken, isAuto)) return
                 val r = rootInActiveWindow ?: root1
                 val inp = r?.let { findEditableNode(it) }
                 if (r != null && inp != null) {
                     proceedWithInput(r, inp)
                     return
                 }
-                if (attempt >= 6) {
+                if (attempt >= 8) {
                     RelayStore.log("DELIVER FAIL: No editable input in ${dst.displayName}")
                     onDelivered(false, false)
                     return
                 }
-                mainHandler.postDelayed({ pollInput(attempt + 1) }, 250)
+                mainHandler.postDelayed({ pollInput(attempt + 1) }, 250L)
             }
             pollInput(0)
         }
@@ -1148,9 +1264,12 @@ class BatonAccessibilityService : AccessibilityService() {
         turnId: Int,
         usedEnvelope: Boolean,
         verifyPrefix: String,
+        isAuto: Boolean,
+        opToken: Int,
         attempt: Int,
         onDelivered: (Boolean, Boolean) -> Unit
     ) {
+        if (!isOpAlive(opToken, isAuto)) return
         val root = rootInActiveWindow
         if (attempt > 0 && !verifyPrefix.startsWith("FORMAT ERROR:") && root != null && findHeaderAnchorBottomY(root, turnId) != null) {
             RelayStore.log("DOUBLE-SEND GUARD: [BATON #$turnId appeared during send poll; treating as verified")
@@ -1176,7 +1295,7 @@ class BatonAccessibilityService : AccessibilityService() {
                 val envTag = if (usedEnvelope) "envelope" else "full"
                 RelayStore.log("DELIVER PASS #$turnId -> ${dst.displayName} (ok=true, $envTag, poll=${attempt + 1}, desc=$desc, id=$id)")
                 RelayStore.transition(applicationContext, BatonState.SENT, "#$turnId")
-                verifySendBubble(dst, turnId, verifyPrefix, attempt = 0, onDelivered = onDelivered)
+                verifySendBubble(dst, turnId, verifyPrefix, isAuto, opToken, attempt = 0, onDelivered = onDelivered)
                 return
             } else {
                 RelayStore.log("Send click returned false on poll=${attempt + 1} (desc=$desc, id=$id); retrying...")
@@ -1190,22 +1309,33 @@ class BatonAccessibilityService : AccessibilityService() {
         }
 
         mainHandler.postDelayed({
-            pollAndClickSend(dst, turnId, usedEnvelope, verifyPrefix, attempt + 1, onDelivered)
-        }, 120)
+            pollAndClickSend(dst, turnId, usedEnvelope, verifyPrefix, isAuto, opToken, attempt + 1, onDelivered)
+        }, 120L)
     }
 
     private fun verifySendBubble(
         dst: AppProfile,
         turnId: Int,
         verifyPrefix: String,
+        isAuto: Boolean,
+        opToken: Int,
         attempt: Int,
         onDelivered: (Boolean, Boolean) -> Unit
     ) {
+        if (!isOpAlive(opToken, isAuto)) return
         val root = rootInActiveWindow
-        if (root != null && findHeaderAnchorBottomY(root, turnId, verifyPrefix) != null) {
-            RelayStore.log("SEND VERIFIED: $verifyPrefix bubble visible in ${dst.displayName} (poll=${attempt + 1})")
-            onDelivered(true, true)
-            return
+        if (root != null) {
+            if (findHeaderAnchorBottomY(root, turnId, verifyPrefix) != null) {
+                RelayStore.log("SEND VERIFIED: $verifyPrefix bubble visible in ${dst.displayName} (poll=${attempt + 1})")
+                onDelivered(true, true)
+                return
+            }
+            val inpText = findEditableNode(root)?.text?.toString() ?: ""
+            if (!inpText.startsWith(verifyPrefix) && isStopGeneratingVisible(root)) {
+                RelayStore.log("SEND VERIFIED: input cleared & ${dst.displayName} is generating (poll=${attempt + 1})")
+                onDelivered(true, true)
+                return
+            }
         }
         if (attempt >= SEND_VERIFY_MAX_POLLS) {
             RelayStore.log("SEND_NOT_VERIFIED: $verifyPrefix not seen within ~3s in ${dst.displayName}")
@@ -1213,7 +1343,7 @@ class BatonAccessibilityService : AccessibilityService() {
             return
         }
         mainHandler.postDelayed({
-            verifySendBubble(dst, turnId, verifyPrefix, attempt + 1, onDelivered)
+            verifySendBubble(dst, turnId, verifyPrefix, isAuto, opToken, attempt + 1, onDelivered)
         }, SEND_VERIFY_POLL_MS)
     }
 
@@ -1254,9 +1384,7 @@ class BatonAccessibilityService : AccessibilityService() {
         fun walk(node: AccessibilityNodeInfo?, depth: Int) {
             if (node == null || depth > 45 || explicitSend != null) return
             if (node.isVisibleToUser && node.isClickable && node.isEnabled && !node.isEditable) {
-                val id = node.viewIdResourceName?.substringAfterLast('/')?.lowercase() ?: ""
-                val desc = node.contentDescription?.toString()?.lowercase() ?: ""
-                val txt = node.text?.toString()?.lowercase() ?: ""
+                val (id, desc, txt) = collectNodeLabels(node, maxDepth = 2)
 
                 if (!isBlockedSendCandidate(desc, id, txt)) {
                     val isExplicit = "send" in desc || "send" in id || "send" in txt ||

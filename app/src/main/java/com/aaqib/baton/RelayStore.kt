@@ -37,6 +37,7 @@ object RelayStore {
     private const val KEY_RECENT_HASHES = "recent_hashes"
     private const val KEY_RECENT_ERR_HASHES = "recent_err_hashes"
     private const val KEY_LAST_PAYLOAD = "last_payload"
+    private const val KEY_MAX_TURNS = "max_turns"
 
     const val MAX_SESSION_WALL_MS = 15 * 60 * 1000L
 
@@ -51,9 +52,9 @@ object RelayStore {
     @Volatile var expectedReplyTurnId: Int = 0
     @Volatile var repairAttemptsForTurn: Int = 0
     @Volatile var sessionStartedAtMs: Long = 0L
-    @Volatile var maxTurns: Int = 5
+    @Volatile var maxTurns: Int = 15
     @Volatile var lastPayload: String? = null
-    @Volatile var lastStatus: String = "Phase 3 Ready"
+    @Volatile var lastStatus: String = "Ready"
 
     @Volatile var pendingClipboardCallback: ((String?) -> Unit)? = null
 
@@ -67,6 +68,7 @@ object RelayStore {
     var onAutoStateChanged: ((Boolean) -> Unit)? = null
     var onNotificationStopRequested: (() -> Unit)? = null
     var onAutoActionRequested: ((Boolean) -> Unit)? = null
+    var onManualHopRequested: ((Boolean) -> Unit)? = null
 
     private fun newSessionId(): String = UUID.randomUUID().toString().take(6)
 
@@ -85,6 +87,7 @@ object RelayStore {
         expectedReplyTurnId = sp.getInt(KEY_EXPECTED_RE, 0)
         repairAttemptsForTurn = sp.getInt(KEY_REPAIR_COUNT, 0)
         sessionStartedAtMs = sp.getLong(KEY_SESSION_START_MS, 0L)
+        maxTurns = sp.getInt(KEY_MAX_TURNS, 15).coerceIn(1, 100)
         lastPayload = sp.getString(KEY_LAST_PAYLOAD, null)
 
         recentHashes.clear()
@@ -120,10 +123,21 @@ object RelayStore {
             .putInt(KEY_EXPECTED_RE, expectedReplyTurnId)
             .putInt(KEY_REPAIR_COUNT, repairAttemptsForTurn)
             .putLong(KEY_SESSION_START_MS, sessionStartedAtMs)
+            .putInt(KEY_MAX_TURNS, maxTurns)
             .putString(KEY_RECENT_HASHES, recentHashes.joinToString("\n"))
             .putString(KEY_RECENT_ERR_HASHES, recentErrorHashes.joinToString("\n"))
             .putString(KEY_LAST_PAYLOAD, lastPayload)
             .apply()
+    }
+
+    @Synchronized
+    fun cycleMaxTurns(context: Context): Int {
+        val options = listOf(5, 10, 15, 30)
+        val idx = options.indexOf(maxTurns)
+        maxTurns = options[(idx + 1) % options.size]
+        saveState(context)
+        notifyListeners()
+        return maxTurns
     }
 
     @Synchronized
@@ -177,7 +191,7 @@ object RelayStore {
     fun log(msg: String) {
         val line = "[${nowTime()}] $msg"
         logs.add(line)
-        if (logs.size > 200) logs.removeAt(0)
+        if (logs.size > 500) logs.removeAt(0)
         lastStatus = msg
         notifyListeners()
     }
@@ -211,17 +225,17 @@ object RelayStore {
     @Synchronized
     fun buildLogReport(): String {
         val sb = StringBuilder()
-        sb.appendLine("=== BATON PHASE 3 ===")
+        sb.appendLine("=== BATON RELAY LOG ===")
         sb.appendLine("Session: $sessionId | State: ${state.name}${if (pauseReason != null) "($pauseReason)" else ""}")
         sb.appendLine("App A (ARCHITECT): ${AppProfiles.getAppA().displayName} [${AppProfiles.getAppA().launchPackage}]")
         sb.appendLine("App B (BUILDER):   ${AppProfiles.getAppB().displayName} [${AppProfiles.getAppB().launchPackage}]")
         sb.appendLine("Turns: $turnCounter / $maxTurns | Expected RE: $expectedReplyTurnId | Auto: $autoRunning")
         sb.appendLine()
         if (logs.isEmpty()) {
-            sb.appendLine("Phase 3 Complete: Validator + State Machine + Anchor + FGS + Alerts.")
-            sb.appendLine("1. Grant Notifications & Battery exemption (Never sleeping apps).")
-            sb.appendLine("2. Set App A = Gemini, App B = Muse.")
-            sb.appendLine("3. Tap AUTO (or A->B / B->A) and review Copy Log.")
+            sb.appendLine("Ready. No relay activity yet.")
+            sb.appendLine("1. Enable Accessibility Service & Battery Unrestricted.")
+            sb.appendLine("2. Pick App A & App B, open both chats.")
+            sb.appendLine("3. Tap AUTO (or A➔B / B➔A) and check Copy Log if needed.")
         } else {
             logs.forEach { sb.appendLine(it) }
         }

@@ -47,9 +47,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var nameA: TextView
     private lateinit var nameB: TextView
     private lateinit var btnAuto: TextView
+    private lateinit var autoActionsRow: LinearLayout
+    private lateinit var manualActionsRow: LinearLayout
+    private lateinit var btnManualAB: TextView
+    private lateinit var btnManualBA: TextView
 
     private lateinit var accessValue: TextView
     private lateinit var batteryValue: TextView
+    private lateinit var maxTurnsValue: TextView
     private lateinit var bubbleSwitch: AppleSwitchView
 
     private lateinit var viewRelay: LinearLayout
@@ -298,7 +303,7 @@ class MainActivity : AppCompatActivity() {
         peerGrid.addView(peerA, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(10) })
         peerGrid.addView(peerB, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-        val cardActions = LinearLayout(this).apply {
+        autoActionsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
         btnAuto = TextView(this).apply {
@@ -326,14 +331,42 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this@MainActivity, "Swapped Architect & Builder", Toast.LENGTH_SHORT).show()
             }
         }
-        cardActions.addView(btnAuto, LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginEnd = dp(10) })
-        cardActions.addView(btnSwap, LinearLayout.LayoutParams(0, dp(46), 1f))
+        autoActionsRow.addView(btnAuto, LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginEnd = dp(10) })
+        autoActionsRow.addView(btnSwap, LinearLayout.LayoutParams(0, dp(46), 1f))
+
+        manualActionsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            visibility = View.GONE
+        }
+        btnManualAB = TextView(this).apply {
+            text = "A ➔ B"
+            textSize = 17f
+            gravity = Gravity.CENTER
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#000000"))
+            minimumHeight = dp(46)
+            background = roundRect("#F5A623", 14)
+            setOnClickListener { onManualHopTap(true) }
+        }
+        btnManualBA = TextView(this).apply {
+            text = "B ➔ A"
+            textSize = 17f
+            gravity = Gravity.CENTER
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#FFFFFF"))
+            minimumHeight = dp(46)
+            background = roundRect("#0974DF", 14)
+            setOnClickListener { onManualHopTap(false) }
+        }
+        manualActionsRow.addView(btnManualAB, LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginEnd = dp(10) })
+        manualActionsRow.addView(btnManualBA, LinearLayout.LayoutParams(0, dp(46), 1f))
 
         bridgeCard.addView(bridgeState)
         bridgeCard.addView(bridgeHeadline)
         bridgeCard.addView(bridgeSub)
         bridgeCard.addView(peerGrid)
-        bridgeCard.addView(cardActions)
+        bridgeCard.addView(autoActionsRow)
+        bridgeCard.addView(manualActionsRow)
 
         // Prompts Group
         val promptsHeader = makeSectionHeader("PROMPTS")
@@ -359,6 +392,13 @@ class MainActivity : AppCompatActivity() {
             openBatterySettings()
         }
         batteryValue = batteryRow.second
+
+        val maxTurnsRow = makeDynamicListRow("Max Auto Turns") {
+            val next = RelayStore.cycleMaxTurns(applicationContext)
+            Toast.makeText(this, "Max turns set to $next", Toast.LENGTH_SHORT).show()
+            refreshUi()
+        }
+        maxTurnsValue = maxTurnsRow.second
 
         val alertRow = makeListRow("Hindi Voice Alert", "Test Sound ›", "#FFB340") {
             BatonNotifier.alert(applicationContext, "Baton Test Alert", "Voice notification check")
@@ -387,7 +427,7 @@ class MainActivity : AppCompatActivity() {
         bubbleRow.addView(bubbleSwitch, LinearLayout.LayoutParams(dp(51), dp(31)))
 
         val systemGroup = makeGroupedList(
-            listOf(accessRow.first, batteryRow.first, alertRow, bubbleRow)
+            listOf(accessRow.first, batteryRow.first, maxTurnsRow.first, alertRow, bubbleRow)
         )
 
         viewRelay.addView(titleRow)
@@ -512,13 +552,24 @@ class MainActivity : AppCompatActivity() {
         RelayStore.onAutoActionRequested?.invoke(shouldStart)
     }
 
+    private fun onManualHopTap(aToB: Boolean) {
+        if (!RelayStore.isServiceConnected) {
+            Toast.makeText(this, "Enable Accessibility Service first", Toast.LENGTH_SHORT).show()
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            return
+        }
+        RelayStore.onManualHopRequested?.invoke(aToB)
+    }
+
     private fun setRelayMode(auto: Boolean) {
         relayModeAuto = auto
         segAuto.background = if (auto) roundRect("#636366", 7) else null
         segAuto.setTypeface(null, if (auto) Typeface.BOLD else Typeface.NORMAL)
         segManual.background = if (!auto) roundRect("#636366", 7) else null
         segManual.setTypeface(null, if (!auto) Typeface.BOLD else Typeface.NORMAL)
-        btnAuto.text = if (RelayStore.autoRunning) "Stop Auto" else if (auto) "Start Auto" else "Switch to Auto"
+        autoActionsRow.visibility = if (auto || RelayStore.autoRunning) View.VISIBLE else View.GONE
+        manualActionsRow.visibility = if (!auto && !RelayStore.autoRunning) View.VISIBLE else View.GONE
+        btnAuto.text = if (RelayStore.autoRunning) "Stop Auto" else "Start Auto"
     }
 
     private fun switchTab(showRelay: Boolean) {
@@ -712,11 +763,15 @@ class MainActivity : AppCompatActivity() {
         nameB.text = "$appB ▾"
 
         if (running) {
+            autoActionsRow.visibility = View.VISIBLE
+            manualActionsRow.visibility = View.GONE
             btnAuto.text = "Stop Auto"
             btnAuto.setTextColor(Color.parseColor("#FFFFFF"))
             btnAuto.background = roundRect("#FF453A", 14)
         } else {
-            btnAuto.text = if (relayModeAuto) "Start Auto" else "Switch to Auto"
+            autoActionsRow.visibility = if (relayModeAuto) View.VISIBLE else View.GONE
+            manualActionsRow.visibility = if (relayModeAuto) View.GONE else View.VISIBLE
+            btnAuto.text = "Start Auto"
             btnAuto.setTextColor(Color.parseColor("#000000"))
             btnAuto.background = roundRect("#F5A623", 14)
         }
@@ -737,6 +792,9 @@ class MainActivity : AppCompatActivity() {
             batteryValue.text = "Fix ›"
             batteryValue.setTextColor(Color.parseColor("#FFB340"))
         }
+
+        maxTurnsValue.text = "${RelayStore.maxTurns} turns ›"
+        maxTurnsValue.setTextColor(Color.parseColor("#FFB340"))
 
         bubbleSwitch.setCheckedState(RelayStore.overlayVisible)
         logText.text = RelayStore.buildLogReport()
